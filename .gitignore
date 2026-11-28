@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+ENV/
+env/
+
+# OpenWrt Build workspace & artifacts
+build_workspace/
+repos/
+repos_final/
+builds/
+configs/
+firmware_blobs/
+builds.db
+builds.db-journal
+builds.db-wal
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+.kilo/
+.cline/
+build.db
+builds.db
+__pycache__/app.cpython-313.pyc
