@@ -6,6 +6,7 @@ DEFAULT_REPO_URL = "https://github.com/openwrt/openwrt.git"
 class BuildRequest:
     repo_url: str
     branch: str = "main"
+    use_cherry_picks: bool = True
     cherry_pick_remote: str = ""
     cherry_pick_branch: str = ""
     cherry_pick_commits: tuple = ()
@@ -25,18 +26,29 @@ class BuildRequest:
     def from_payload(cls, payload):
         payload = payload if isinstance(payload, dict) else {}
         repo_url = cls._clean_text(payload.get("repo_url"), DEFAULT_REPO_URL)
-        cherry_pick_remote = cls._clean_text(payload.get("cherry_pick_remote"), "")
+        use_cherry_picks = payload.get("use_cherry_picks", True)
+        cherry_pick_remote = cls._clean_text(
+            payload.get("cherry_pick_remote") if use_cherry_picks is not False else "",
+            "",
+        )
         jobs = cls._positive_int(payload.get("jobs"), 4)
 
-        commits = cls._string_list(payload.get("cherry_pick_commits"))
+        commits = (
+            cls._string_list(payload.get("cherry_pick_commits"))
+            if use_cherry_picks is not False else []
+        )
         packages = cls._string_list(payload.get("packages"))
         firmware_blobs = cls._string_list(payload.get("firmware_blobs"))
 
         return cls(
             repo_url=repo_url,
             branch=cls._clean_text(payload.get("branch"), "main"),
+            use_cherry_picks=use_cherry_picks,
             cherry_pick_remote=cherry_pick_remote,
-            cherry_pick_branch=cls._clean_text(payload.get("cherry_pick_branch"), ""),
+            cherry_pick_branch=cls._clean_text(
+                payload.get("cherry_pick_branch") if use_cherry_picks is not False else "",
+                "",
+            ),
             cherry_pick_commits=tuple(commits),
             target=cls._clean_text(payload.get("target"), ""),
             subtarget=cls._clean_text(payload.get("subtarget"), ""),
@@ -54,6 +66,7 @@ class BuildRequest:
         return {
             "repo_url": self.repo_url,
             "branch": self.branch,
+            "use_cherry_picks": self.use_cherry_picks,
             "cherry_pick_remote": self.cherry_pick_remote,
             "cherry_pick_branch": self.cherry_pick_branch,
             "cherry_pick_commits": list(self.cherry_pick_commits),
@@ -70,6 +83,8 @@ class BuildRequest:
         }
 
     def validate(self):
+        if not isinstance(self.use_cherry_picks, bool):
+            raise ValueError("use_cherry_picks must be a boolean")
         if not self._valid_repo_url(self.repo_url):
             raise ValueError("Invalid main repository URL")
         if self.cherry_pick_remote and not self._valid_repo_url(self.cherry_pick_remote):

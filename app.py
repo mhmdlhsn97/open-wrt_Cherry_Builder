@@ -664,7 +664,10 @@ def git_operations(session, config):
         return False
 
     branch = (config.get('branch') or 'main').strip() or 'main'
-    cherry_pick_remote = validate_repo_url(config.get('cherry_pick_remote', ''))
+    cherry_pick_remote = (
+        validate_repo_url(config.get('cherry_pick_remote', ''))
+        if config.get('use_cherry_picks', True) is not False else ''
+    )
     cherry_pick_branch = (config.get('cherry_pick_branch') or '').strip()
     fresh_build = bool(config.get('fresh_build', False))
 
@@ -762,14 +765,17 @@ def sync_firmware_overlay(session, source_root, destination_root):
 
 
 def repos_final_source_signature(config):
+    use_cherry_picks = config.get('use_cherry_picks', True) is not False
     commits = config.get('cherry_pick_commits') or []
     if isinstance(commits, str):
         commits = [commit.strip() for commit in commits.split(',')]
+    if not use_cherry_picks:
+        commits = []
     return {
         'repo_url': validate_repo_url(config.get('repo_url', 'https://github.com/openwrt/openwrt.git')),
         'branch': (config.get('branch') or 'main').strip() or 'main',
-        'cherry_pick_remote': validate_repo_url(config.get('cherry_pick_remote', '')),
-        'cherry_pick_branch': (config.get('cherry_pick_branch') or '').strip(),
+        'cherry_pick_remote': validate_repo_url(config.get('cherry_pick_remote', '')) if use_cherry_picks else '',
+        'cherry_pick_branch': (config.get('cherry_pick_branch') or '').strip() if use_cherry_picks else '',
         'cherry_pick_commits': [commit.strip() for commit in commits if isinstance(commit, str) and commit.strip()],
     }
 
@@ -920,9 +926,12 @@ def prepare_repos_final(session, config):
         return None
 
     # Apply cherry-picks into repos_final workspace if configured
-    cherry_pick_remote = validate_repo_url(config.get('cherry_pick_remote', ''))
-    cherry_pick_branch = (config.get('cherry_pick_branch') or '').strip()
-    cherry_pick_commits = [c.strip() for c in config.get('cherry_pick_commits', []) if c and c.strip()]
+    use_cherry_picks = config.get('use_cherry_picks', True) is not False
+    cherry_pick_remote = validate_repo_url(config.get('cherry_pick_remote', '')) if use_cherry_picks else ''
+    cherry_pick_branch = (config.get('cherry_pick_branch') or '').strip() if use_cherry_picks else ''
+    cherry_pick_commits = [
+        c.strip() for c in config.get('cherry_pick_commits', []) if c and c.strip()
+    ] if use_cherry_picks else []
 
     if cherry_pick_remote and cherry_pick_commits:
         cp_cache_dir = ensure_repo_cached(cherry_pick_remote, sync=False, session=session)

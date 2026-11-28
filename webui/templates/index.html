@@ -164,6 +164,12 @@
                         </div>
                     </div>
 
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input" type="checkbox" name="use_cherry_picks" id="useCherryPicks" checked>
+                        <label class="form-check-label fw-bold" for="useCherryPicks">Use cherry-picks from a second repository</label>
+                        <div class="form-text" id="cherryPickModeHelp">Cherry-picks are optional; disable this switch for a standard build from the main repository only.</div>
+                    </div>
+                    <div id="cherryPickOptions">
                     <hr class="my-3">
                     <div class="row g-3 mb-3">
                         <div class="col-md-6">
@@ -212,6 +218,7 @@
                             <div id="cherryPickList" class="small"></div>
                         </div>
                     </div>
+                    </div>
 
                     <hr class="my-3">
 
@@ -219,7 +226,7 @@
                     <div class="row g-3 mb-3">
                         <div class="col-12">
                             <div class="d-flex gap-2 flex-wrap">
-                                <button class="btn btn-outline-info" type="button" onclick="buildReposFinal()"><i class="fas fa-copy me-1"></i>Copy main repo + apply cherry-picks</button>
+                                <button class="btn btn-outline-info" type="button" onclick="buildReposFinal()"><i class="fas fa-copy me-1"></i><span id="buildReposFinalLabel">Prepare repos_final + apply cherry-picks</span></button>
                                 <button class="btn btn-outline-warning" type="button" onclick="runFeedsOnReposFinal()"><i class="fas fa-download me-1"></i>Update Feeds on repos_final</button>
                                 <button class="btn btn-outline-danger" type="button" onclick="clearReposFinal()"><i class="fas fa-trash me-1"></i>Clear repos_final</button>
                             </div>

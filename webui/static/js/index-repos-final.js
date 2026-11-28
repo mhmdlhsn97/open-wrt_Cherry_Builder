@@ -4,8 +4,8 @@
             const repoUrl = document.getElementById('mainRepoUrl').value.trim();
             const branch = document.getElementById('mainBranchInput').value.trim() || 'main';
             const fresh = document.getElementById('fresh_build')?.checked || false;
-            const cpRemote = document.getElementById('cpRepoUrl')?.value.trim() || '';
-            const cpBranch = document.getElementById('cpBranchInput')?.value.trim() || '';
+            const draftConfig = getBuildDraftValues();
+            const cherryPickSettings = getEffectiveCherryPickSettings(draftConfig);
             if (!repoUrl) {
                 appendOutput('Enter Main Repository URL first.');
                 return;
@@ -21,9 +21,8 @@
                         repo_url: repoUrl,
                         branch,
                         fresh_build: fresh,
-                        cherry_pick_remote: cpRemote,
-                        cherry_pick_branch: cpBranch,
-                        cherry_pick_commits: cherryPickCommits
+                        use_cherry_picks: draftConfig.use_cherry_picks,
+                        ...cherryPickSettings,
                     })
                 });
                 const result = await res.json();
@@ -37,7 +36,9 @@
                     path: result.repos_final_path,
                     completed_at: new Date().toISOString(),
                 });
-                appendOutput(`repos_final built successfully. Cherry-picked profiles (e.g. netis n6R) should now be available.`);
+                appendOutput(draftConfig.use_cherry_picks
+                    ? 'repos_final built successfully with configured cherry-picks.'
+                    : 'repos_final built from the main repository only; no cherry-pick repository was used.');
                 // Refresh targets/subtargets/profiles since repos_final now exists with cherry-picks applied
                 await refreshTargets();
                 const targetSel = document.getElementById('input_target');
@@ -174,10 +175,37 @@
             return el ? el.value.trim() : defaultValue;
         }
 
+        function getEffectiveCherryPickSettings(config) {
+            if (config.use_cherry_picks === false) {
+                return {
+                    cherry_pick_remote: '',
+                    cherry_pick_branch: '',
+                    cherry_pick_commits: [],
+                };
+            }
+            return {
+                cherry_pick_remote: config.cherry_pick_remote,
+                cherry_pick_branch: config.cherry_pick_branch,
+                cherry_pick_commits: config.cherry_pick_commits,
+            };
+        }
+
+        function updateCherryPickMode() {
+            const enabled = document.getElementById('useCherryPicks').checked;
+            document.getElementById('cherryPickOptions').classList.toggle('d-none', !enabled);
+            document.getElementById('buildReposFinalLabel').textContent = enabled
+                ? 'Prepare repos_final + apply cherry-picks'
+                : 'Prepare repos_final from main repo only';
+            document.getElementById('cherryPickModeHelp').textContent = enabled
+                ? 'Cherry-picks are optional; disable this switch for a standard build from the main repository only.'
+                : 'Standard mode: only the selected main repository and branch are used.';
+        }
+
         function getBuildDraftValues() {
             return {
                 repo_url: getInputValue('repo_url', 'https://github.com/openwrt/openwrt.git'),
                 branch: getInputValue('branch', 'main'),
+                use_cherry_picks: document.getElementById('useCherryPicks').checked,
                 jobs: parseInt(getInputValue('jobs', '4'), 10) || 4,
                 target: getInputValue('target'),
                 subtarget: getInputValue('subtarget'),
@@ -197,12 +225,11 @@
         }
 
         function getBuildSourceSignature(config) {
+            const cherryPickSettings = getEffectiveCherryPickSettings(config);
             return JSON.stringify({
                 repo_url: config.repo_url,
                 branch: config.branch,
-                cherry_pick_remote: config.cherry_pick_remote,
-                cherry_pick_branch: config.cherry_pick_branch,
-                cherry_pick_commits: config.cherry_pick_commits,
+                ...cherryPickSettings,
             });
         }
 
@@ -277,14 +304,13 @@
             const config = {
                 repo_url: getInputValue('repo_url', 'https://github.com/openwrt/openwrt.git'),
                 branch: getInputValue('branch', 'main'),
+                use_cherry_picks: document.getElementById('useCherryPicks').checked,
                 jobs: parseInt(getInputValue('jobs', '4')) || 4,
                 target: getInputValue('target'),
                 subtarget: getInputValue('subtarget'),
                 profile: getInputValue('profile'),
                 device: getInputValue('device'),
-                cherry_pick_commits: cherryPickCommits,
-                cherry_pick_remote: getInputValue('cherry_pick_remote'),
-                cherry_pick_branch: getInputValue('cherry_pick_branch'),
+                ...getEffectiveCherryPickSettings(getBuildDraftValues()),
                 config_file: uploadedConfigPath || getInputValue('config_file'),
                 packages: getPackages(),
                 firmware_blobs: getSelectedFirmwareBlobs(),
@@ -561,6 +587,10 @@
             setInput('device', config.device || '');
             setInput('cherry_pick_remote', config.cherry_pick_remote || '');
             setInput('cherry_pick_branch', config.cherry_pick_branch || '');
+            if (typeof config.use_cherry_picks === 'boolean') {
+                document.getElementById('useCherryPicks').checked = config.use_cherry_picks;
+            }
+            updateCherryPickMode();
             setInput('config_file', config.config_file || '');
             setInput('packages', Array.isArray(config.packages) ? config.packages.join(', ') : (config.packages || ''));
 
@@ -679,10 +709,16 @@
             }
             await loadSavedCherryPicks();
             await loadSavedOptions();
+            updateCherryPickMode();
             await refreshMenuconfigPackages();
             saveBuildDraft();
             syncRepo('main', false);
-            syncRepo('cherrypick', false);
+            if (document.getElementById('useCherryPicks').checked) {
+                syncRepo('cherrypick', false);
+            } else {
+                document.getElementById('cpRepoStatus').textContent =
+                    'Cherry-pick mode is disabled; this repository will not be used.';
+            }
             checkOngoingSyncs();
             loadHistory();
         }
@@ -690,6 +726,7 @@
         const buildForm = document.getElementById('buildForm');
         buildForm.addEventListener('input', saveBuildDraft);
         buildForm.addEventListener('change', saveBuildDraft);
+        document.getElementById('useCherryPicks').addEventListener('change', updateCherryPickMode);
         window.addEventListener('beforeunload', saveBuildDraft);
         document.getElementById('firmwareBlobList').addEventListener('change', (event) => {
             const checkbox = event.target.closest('input[type="checkbox"]');
