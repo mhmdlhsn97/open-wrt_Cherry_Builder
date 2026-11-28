@@ -2,7 +2,7 @@
 # Install OpenWrt Builder as a systemd service
 set -euo pipefail
 
-APP_DIR="/home/mhmd/openwrt-builder"
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVICE_NAME="openwrt-builder"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 USER="$(whoami)"

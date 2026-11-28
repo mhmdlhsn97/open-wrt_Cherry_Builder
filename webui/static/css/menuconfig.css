@@ -1,0 +1,18 @@
+body { background: #f4f6f9; }
+        .navbar-dark { background: #2d3748; }
+        .accordion-item { border: 1px solid #dee2e6; margin-bottom: 0.5rem; border-radius: 0.5rem; overflow: hidden; }
+        .accordion-header { background: #e9ecef; }
+        .accordion-button { font-weight: 600; color: #495057; }
+        .accordion-button:not(.collapsed) { background: #0d6efd; color: #fff; }
+        .accordion-body { padding: 0.5rem 1rem; }
+        .pkg-item { border-bottom: 1px solid #f1f1f1; padding: 0.5rem 0.5rem; display: flex; align-items: center; gap: 0.75rem; cursor: pointer; transition: background 0.1s; }
+        .pkg-item:hover { background: #f8f9fa; }
+        .pkg-item.selected { background: #eef5ff; border-left: 3px solid #0d6efd; }
+        .pkg-checkbox { width: 1.1rem; height: 1.1rem; flex-shrink: 0; }
+        .pkg-name { font-size: 0.875rem; font-weight: normal; color: #0d6efd; flex: 1; min-width: 0; }
+        .pkg-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .pkg-badge { font-size: 0.65rem; padding: 0.2em 0.5em; background: #e2e3e5; color: #495057; border-radius: 0.25rem; white-space: nowrap; }
+        .cat-count { float: right; font-size: 0.75rem; color: #6c757d; background: #e9ecef; padding: 0.15em 0.5em; border-radius: 1rem; }
+        .search-box { max-width: 400px; }
+        .empty-state { text-align: center; padding: 2rem; color: #6c757d; }
+        .btn-select-all { font-size: 0.75rem; padding: 0.2rem 0.5rem; }

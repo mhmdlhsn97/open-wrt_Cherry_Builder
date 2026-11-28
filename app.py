@@ -11,7 +11,6 @@ import threading
 import uuid
 import shutil
 import time
-import sqlite3
 import re
 import signal
 import shlex
@@ -25,16 +24,19 @@ from flask_socketio import SocketIO, emit
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
 
-BASE_DIR = Path(__file__).parent.absolute()
-BUILD_DIR = BASE_DIR / "build_workspace"
-REPOS_DIR = BASE_DIR / "repos"
-REPOS_FINAL_DIR = BASE_DIR / "repos_final"
-DOWNLOADS_DIR = BASE_DIR / "builds"
-CONFIGS_DIR = BASE_DIR / "configs"
-FIRMWARE_BLOBS_DIR = BASE_DIR / "firmware_blobs"
-
-for d in (BUILD_DIR, REPOS_DIR, REPOS_FINAL_DIR, DOWNLOADS_DIR, CONFIGS_DIR, FIRMWARE_BLOBS_DIR):
-    d.mkdir(exist_ok=True)
+from app_config import (
+    BASE_DIR,
+    BUILD_DIR,
+    REPOS_DIR,
+    REPOS_FINAL_DIR,
+    DOWNLOADS_DIR,
+    CONFIGS_DIR,
+    FIRMWARE_BLOBS_DIR,
+)
+from database import DB_PATH, get_db, init_db
+from build_request import BuildRequest
+from build_state import BuildStateMachine, ACTIVE_STATUSES as STATE_ACTIVE_STATUSES
+from build_locks import repository_lock, workspace_lock
 
 app = Flask(
     __name__,
@@ -45,8 +47,7 @@ app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'openwrt-build-secret-ke
 CORS(app)
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
-DB_PATH = BASE_DIR / "builds.db"
-ACTIVE_STATUSES = {'starting', 'cloning', 'cherry_picking', 'updating_feeds', 'configuring', 'building'}
+ACTIVE_STATUSES = STATE_ACTIVE_STATUSES
 ALLOWED_DB_TABLES = {'builds': 'id', 'logs': 'id', 'cherry_picks': 'id', 'saved_options': 'id'}
 OPTION_CATEGORIES = ('repo_url', 'branch', 'cherry_pick_remote', 'cherry_pick_branch', 'target', 'subtarget', 'profile', 'device', 'packages')
 
@@ -65,152 +66,7 @@ def get_repo_lock(key):
         return _repo_locks[key]
 
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=15.0)
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.execute('PRAGMA foreign_keys=ON')
-    return conn
-
-
-def init_db():
-    conn = get_db()
-    c = conn.cursor()
-
-    c.execute('''CREATE TABLE IF NOT EXISTS builds (
-        id TEXT PRIMARY KEY,
-        session_id TEXT UNIQUE NOT NULL,
-        status TEXT,
-        repo_url TEXT,
-        branch TEXT,
-        jobs INTEGER,
-        cherry_pick_commits TEXT,
-        cherry_pick_remote TEXT,
-        cherry_pick_branch TEXT,
-        config_file TEXT,
-        packages TEXT,
-        target TEXT,
-        profile TEXT,
-        device TEXT,
-        fresh_build INTEGER,
-        start_time TEXT,
-        end_time TEXT,
-        result_file TEXT,
-        output TEXT
-    )''')
-
-    # Check if existing builds/logs need schema migration for ON DELETE CASCADE
-    c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='builds'")
-    builds_sql_row = c.fetchone()
-    c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='logs'")
-    logs_sql_row = c.fetchone()
-
-    needs_migration = False
-    if logs_sql_row and logs_sql_row[0]:
-        logs_sql = logs_sql_row[0].upper()
-        if 'ON DELETE CASCADE' not in logs_sql or 'CREATED_AT' not in logs_sql:
-            needs_migration = True
-    if builds_sql_row and builds_sql_row[0]:
-        if 'UNIQUE' not in builds_sql_row[0].upper():
-            needs_migration = True
-
-    if needs_migration:
-        c.execute('PRAGMA foreign_keys=OFF')
-        c.execute('''CREATE TABLE IF NOT EXISTS builds_new (
-            id TEXT PRIMARY KEY,
-            session_id TEXT UNIQUE NOT NULL,
-            status TEXT,
-            repo_url TEXT,
-            branch TEXT,
-            jobs INTEGER,
-            cherry_pick_commits TEXT,
-            cherry_pick_remote TEXT,
-            cherry_pick_branch TEXT,
-            config_file TEXT,
-            packages TEXT,
-            target TEXT,
-            profile TEXT,
-            device TEXT,
-            fresh_build INTEGER,
-            start_time TEXT,
-            end_time TEXT,
-            result_file TEXT,
-            output TEXT
-        )''')
-        c.execute('''INSERT OR IGNORE INTO builds_new
-            (id, session_id, status, repo_url, branch, jobs, cherry_pick_commits,
-             cherry_pick_remote, cherry_pick_branch, config_file, packages,
-             target, profile, device, fresh_build, start_time, end_time, result_file, output)
-            SELECT id, COALESCE(session_id, id), status, repo_url, branch, jobs, cherry_pick_commits,
-                   cherry_pick_remote, cherry_pick_branch, config_file, packages,
-                   target, profile, device, fresh_build, start_time, end_time, result_file, output
-            FROM builds''')
-        c.execute('DROP TABLE builds')
-        c.execute('ALTER TABLE builds_new RENAME TO builds')
-
-        c.execute('''CREATE TABLE IF NOT EXISTS logs_new (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            line TEXT,
-            timestamp TEXT,
-            created_at TEXT,
-            FOREIGN KEY (session_id) REFERENCES builds(session_id) ON DELETE CASCADE
-        )''')
-        if logs_sql_row:
-            c.execute('''INSERT INTO logs_new (id, session_id, line, timestamp, created_at)
-                SELECT l.id, l.session_id, l.line, l.timestamp, l.timestamp
-                FROM logs l
-                WHERE EXISTS (SELECT 1 FROM builds b WHERE b.session_id = l.session_id)''')
-            c.execute('DROP TABLE logs')
-        c.execute('ALTER TABLE logs_new RENAME TO logs')
-        c.execute('PRAGMA foreign_keys=ON')
-    else:
-        c.execute('''CREATE TABLE IF NOT EXISTS logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            line TEXT,
-            timestamp TEXT,
-            created_at TEXT,
-            FOREIGN KEY (session_id) REFERENCES builds(session_id) ON DELETE CASCADE
-        )''')
-
-    c.execute('CREATE INDEX IF NOT EXISTS idx_logs_session_id ON logs(session_id)')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS cherry_picks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        sha TEXT UNIQUE NOT NULL,
-        added_at TEXT
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS saved_options (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        value TEXT NOT NULL,
-        target_hint TEXT DEFAULT '',
-        created_at TEXT,
-        UNIQUE(category, value)
-    )''')
-    c.execute('CREATE INDEX IF NOT EXISTS idx_saved_options_cat ON saved_options(category)')
-
-    # Backfill saved_options from existing builds so historical targets/profiles/devices/branches appear in combo boxes
-    now_iso = datetime.now().isoformat()
-    for col in ('repo_url', 'branch', 'cherry_pick_remote', 'cherry_pick_branch', 'target', 'profile', 'device', 'packages'):
-        c.execute(f'''INSERT OR IGNORE INTO saved_options (category, value, target_hint, created_at)
-            SELECT ?, TRIM({col}), COALESCE(TRIM(target), ''), COALESCE(start_time, ?)
-            FROM builds
-            WHERE {col} IS NOT NULL AND TRIM({col}) != '' ''', (col, now_iso))
-
-    # Mark any builds left in an active state from a previous server crash/restart as stopped
-    placeholders = ','.join('?' for _ in ACTIVE_STATUSES)
-    c.execute(
-        f"UPDATE builds SET status = 'stopped', end_time = COALESCE(end_time, ?) WHERE status IN ({placeholders})",
-        (now_iso, *ACTIVE_STATUSES),
-    )
-
-    conn.commit()
-    conn.close()
-
-
-init_db()
+init_db(ACTIVE_STATUSES)
 
 
 def validate_repo_url(repo_url):
@@ -444,7 +300,7 @@ def list_repo_commits(cache_dir, branch, limit=30):
 
 def _run_git_with_progress(cmd, cwd, repo_url, folder):
     """Run a git command with --progress and emit Socket.IO progress updates."""
-    env = os.environ.copy()
+    env = _subprocess_environment()
     env['GIT_TERMINAL_PROMPT'] = '0'
     proc = subprocess.Popen(
         cmd,
@@ -531,9 +387,17 @@ def ensure_repo_cached(repo_url, sync=False, session=None):
 
 class BuildSession:
     def __init__(self, session_id, config):
+        if isinstance(config, BuildRequest):
+            request = config
+        else:
+            request = BuildRequest.from_payload(config)
+            request.validate()
+        config = request.to_dict()
+        self.request = request
         self.session_id = session_id
         self.config = config
-        self.status = "pending"
+        self.state = BuildStateMachine("pending")
+        self.status = self.state.status
         self.output = deque(maxlen=5000)
         self.log_buffer = []
         self.process = None
@@ -578,7 +442,10 @@ class BuildSession:
             print(f"Log flush error: {e}")
 
     def set_status(self, status):
-        self.status = status
+        try:
+            self.status = self.state.transition(status)
+        except Exception:
+            return False
         socketio.emit('build_status', {'session_id': self.session_id, 'status': status})
         try:
             conn = get_db()
@@ -587,6 +454,7 @@ class BuildSession:
             conn.close()
         except Exception:
             pass
+        return True
 
     def save_to_db(self):
         # Ensure parent builds row exists before flushing logs (upsert avoids triggering ON DELETE CASCADE)
@@ -642,10 +510,8 @@ def run_command(session, cmd, cwd=None, env=None):
     if cwd is None:
         cwd = session.build_path
 
-    build_env = os.environ.copy()
+    build_env = _subprocess_environment(env)
     build_env.setdefault('GIT_TERMINAL_PROMPT', '0')
-    if env:
-        build_env.update(env)
 
     try:
         proc = subprocess.Popen(
@@ -681,6 +547,14 @@ def run_command(session, cmd, cwd=None, env=None):
             session.process = None
         session.add_output(f"ERROR: {str(e)}")
         return -1
+
+
+def _subprocess_environment(overrides=None):
+    child_env = os.environ.copy()
+    if overrides:
+        child_env.update(overrides)
+    child_env.pop('LC_ALL', None)
+    return child_env
 
 
 def terminate_process_group(proc):
@@ -767,6 +641,20 @@ def copy_and_pull_repo(session, repo_url, branch, target_dir, fresh=False, label
     return True
 
 
+def checkout_branch_from_remote(session, repo_dir, branch, remote, remote_ref):
+    """Fetch a requested ref and make it the checked-out branch in repo_dir."""
+    branch_q = shlex.quote(branch)
+    remote_ref_q = shlex.quote(remote_ref)
+    ret = run_command(session, f"git fetch {remote} {remote_ref_q}", cwd=repo_dir)
+    if ret != 0:
+        return False
+    return run_command(
+        session,
+        f"git checkout -B {branch_q} FETCH_HEAD",
+        cwd=repo_dir,
+    ) == 0
+
+
 def git_operations(session, config):
     """Sync repos/ cache (clone/fetch only) — no copy to build_workspace. Copying happens in prepare_repos_final + copy_repos_final_to_build."""
     session.set_status("cloning")
@@ -799,6 +687,177 @@ def git_operations(session, config):
             session.add_output(f"No cherry-pick branch specified, using '{cherry_pick_branch}'.")
 
     return True
+
+
+def _firmware_blob_paths(root_path, blob_rel_path):
+    if not isinstance(blob_rel_path, str) or not blob_rel_path.strip() or '\\' in blob_rel_path:
+        raise ValueError(f"Invalid firmware blob path: {blob_rel_path!r}")
+    relative_path = Path(blob_rel_path)
+    if relative_path.is_absolute() or any(part in ('', '.', '..') for part in relative_path.parts):
+        raise ValueError(f"Invalid firmware blob path: {blob_rel_path!r}")
+    blob_root = FIRMWARE_BLOBS_DIR.resolve()
+    src = (blob_root / relative_path).resolve()
+    try:
+        src.relative_to(blob_root)
+    except ValueError as exc:
+        raise ValueError(f"Firmware blob path escapes storage: {blob_rel_path}") from exc
+
+    firmware_root = Path(root_path) / "files" / "lib" / "firmware"
+    dest = firmware_root / relative_path
+    try:
+        dest.resolve().relative_to(firmware_root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Firmware destination escapes overlay: {blob_rel_path}") from exc
+    return src, dest, relative_path
+
+
+def stage_firmware_blob(session, root_path, blob_rel_path):
+    src, dest, relative_path = _firmware_blob_paths(root_path, blob_rel_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Firmware blob not found: {blob_rel_path}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    session.add_output(
+        f"Firmware blob copied: {blob_rel_path} -> files/lib/firmware/{relative_path.as_posix()}"
+    )
+    return dest
+
+
+def unstage_firmware_blob(session, root_path, blob_rel_path):
+    _, dest, relative_path = _firmware_blob_paths(root_path, blob_rel_path)
+    if dest.is_symlink() or dest.is_file():
+        dest.unlink()
+        session.add_output(f"Firmware blob removed: files/lib/firmware/{relative_path.as_posix()}")
+    return dest
+
+
+def copy_firmware_blobs(session, config, root_path):
+    """Stage selected firmware blobs in an OpenWrt rootfs overlay."""
+    fw_blobs = config.get('firmware_blobs', [])
+    if not isinstance(fw_blobs, (list, tuple, set)):
+        session.add_output("WARNING: firmware blob selection must be a list.")
+        return
+
+    for blob_rel_path in fw_blobs:
+        try:
+            stage_firmware_blob(session, root_path, blob_rel_path)
+        except (ValueError, FileNotFoundError) as exc:
+            session.add_output(f"WARNING: {exc}")
+
+
+def sync_firmware_overlay(session, source_root, destination_root):
+    """Make the build workspace firmware overlay match repos_final."""
+    source = Path(source_root) / "files" / "lib" / "firmware"
+    destination = Path(destination_root) / "files" / "lib" / "firmware"
+    if destination.is_symlink() or destination.is_file():
+        destination.unlink()
+    elif destination.exists():
+        shutil.rmtree(destination)
+
+    if source.is_dir():
+        shutil.copytree(source, destination)
+        session.add_output(f"Firmware overlay copied from repos_final: {destination}")
+    else:
+        session.add_output("No firmware overlay in repos_final; cleared build workspace firmware overlay.")
+
+
+def repos_final_source_signature(config):
+    commits = config.get('cherry_pick_commits') or []
+    if isinstance(commits, str):
+        commits = [commit.strip() for commit in commits.split(',')]
+    return {
+        'repo_url': validate_repo_url(config.get('repo_url', 'https://github.com/openwrt/openwrt.git')),
+        'branch': (config.get('branch') or 'main').strip() or 'main',
+        'cherry_pick_remote': validate_repo_url(config.get('cherry_pick_remote', '')),
+        'cherry_pick_branch': (config.get('cherry_pick_branch') or '').strip(),
+        'cherry_pick_commits': [commit.strip() for commit in commits if isinstance(commit, str) and commit.strip()],
+    }
+
+
+def repos_final_path_for_config(config):
+    signature = repos_final_source_signature(config)
+    repo_hash = hashlib.md5(f"{signature['repo_url']}_{signature['branch']}".encode()).hexdigest()[:8]
+    return REPOS_FINAL_DIR / f"openwrt_{repo_hash}"
+
+
+def get_requested_repos_final():
+    repo_url = validate_repo_url(request.args.get('repo_url', ''))
+    branch = request.args.get('branch', '').strip()
+    if not repo_url or not branch or not BuildRequest._valid_branch(branch):
+        return None, "A valid repo_url and branch are required.", 400
+
+    repos_final_path = repos_final_path_for_config({
+        'repo_url': repo_url,
+        'branch': branch,
+    })
+    if not repos_final_path.exists() or not is_valid_git_repo(repos_final_path):
+        return None, f"Prepared repos_final source not found for branch '{branch}'.", 404
+    return repos_final_path, None, None
+
+
+def repos_final_metadata_path(repos_final_path):
+    repo_hash = Path(repos_final_path).name.removeprefix('openwrt_')
+    return REPOS_FINAL_DIR / ".builder_state" / f"{repo_hash}.json"
+
+
+def save_repos_final_metadata(config, repos_final_path):
+    metadata_path = repos_final_metadata_path(repos_final_path)
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    head = subprocess.run(
+        ['git', '-C', str(repos_final_path), 'rev-parse', 'HEAD'],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    ).stdout.strip()
+    temporary_path = metadata_path.with_suffix('.tmp')
+    temporary_path.write_text(json.dumps({
+        'version': 1,
+        'source': repos_final_source_signature(config),
+        'head': head,
+        'prepared_at': datetime.now().isoformat(),
+    }))
+    temporary_path.replace(metadata_path)
+
+
+def get_prepared_repos_final(config):
+    if config.get('fresh_build'):
+        return None
+
+    repos_final_path = repos_final_path_for_config(config)
+    if not repos_final_path.exists() or not is_valid_git_repo(repos_final_path):
+        return None
+
+    try:
+        metadata = json.loads(repos_final_metadata_path(repos_final_path).read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(metadata, dict) or metadata.get('version') != 1:
+        return None
+    signature = repos_final_source_signature(config)
+    if metadata.get('source') != signature:
+        return None
+
+    try:
+        current = subprocess.run(
+            ['git', '-C', str(repos_final_path), 'rev-parse', '--abbrev-ref', 'HEAD'],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+        head = subprocess.run(
+            ['git', '-C', str(repos_final_path), 'rev-parse', 'HEAD'],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if current != signature['branch'] or head != metadata.get('head'):
+        return None
+    return repos_final_path
 
 
 def prepare_repos_final(session, config):
@@ -848,6 +907,18 @@ def prepare_repos_final(session, config):
     if session.status == "stopped":
         return None
 
+    session.add_output(f"Checking out main repository branch '{branch}' in repos_final...")
+    ret = run_command(
+        session,
+        f"git remote set-url origin {shlex.quote(repo_url)}",
+        cwd=repos_final_path,
+    )
+    if ret != 0 or not checkout_branch_from_remote(
+        session, repos_final_path, branch, "origin", branch
+    ):
+        session.add_output(f"ERROR: Failed to check out main repository branch '{branch}'.")
+        return None
+
     # Apply cherry-picks into repos_final workspace if configured
     cherry_pick_remote = validate_repo_url(config.get('cherry_pick_remote', ''))
     cherry_pick_branch = (config.get('cherry_pick_branch') or '').strip()
@@ -887,20 +958,8 @@ def prepare_repos_final(session, config):
                 run_command(session, "git cherry-pick --abort 2>/dev/null || true", cwd=repos_final_path)
                 return None
 
-    # Copy firmware .bin blobs into repos_final/files/etc/firmware/<subfolder>/
-    fw_blobs = config.get('firmware_blobs', [])
-    if fw_blobs:
-        fw_dest_base = repos_final_path / "files" / "etc" / "firmware"
-        fw_dest_base.mkdir(parents=True, exist_ok=True)
-        for blob_rel_path in fw_blobs:
-            src = FIRMWARE_BLOBS_DIR / blob_rel_path
-            if src.exists() and src.is_file():
-                dest = fw_dest_base / blob_rel_path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
-                session.add_output(f"Firmware blob copied: {blob_rel_path} -> files/etc/firmware/{blob_rel_path}")
-            else:
-                session.add_output(f"WARNING: firmware blob not found: {blob_rel_path}")
+    copy_firmware_blobs(session, config, repos_final_path)
+    save_repos_final_metadata(config, repos_final_path)
 
     session.add_output(f"repos_final ready: {repos_final_path}")
     return repos_final_path
@@ -944,61 +1003,68 @@ def copy_repos_final_to_build(session, config):
     if session.status == "stopped":
         return None
 
+    source_remote = "build_source"
+    ret = run_command(
+        session,
+        f"git remote remove {source_remote} 2>/dev/null || true",
+        cwd=build_path,
+    )
+    if ret != 0:
+        return None
+    ret = run_command(
+        session,
+        f"git remote add {source_remote} {shlex.quote(str(repos_final_path))}",
+        cwd=build_path,
+    )
+    if ret != 0:
+        return None
+    if run_command(session, "git reset --hard HEAD", cwd=build_path) != 0:
+        return None
+    if not checkout_branch_from_remote(session, build_path, branch, source_remote, "HEAD"):
+        session.add_output(f"ERROR: Failed to update build workspace to branch '{branch}'.")
+        return None
+
+    if session.status == "stopped":
+        return None
+
+    sync_firmware_overlay(session, repos_final_path, build_path)
     session.build_path = build_path
     session.add_output(f"Build workspace ready: {build_path}")
     return build_path
 
 
-def list_openwrt_targets(build_path=None):
+def list_openwrt_targets(source_path):
     """Discover targets/subtargets by parsing OpenWrt target Makefiles."""
     import re as _re
-    scan_dirs = []
-    if REPOS_FINAL_DIR.exists():
-        scan_dirs.append(REPOS_FINAL_DIR)
-    if REPOS_DIR.exists() and REPOS_DIR not in scan_dirs:
-        scan_dirs.append(REPOS_DIR)
-    if build_path:
-        scan_dirs.append(Path(build_path))
+    repo_entry = Path(source_path)
 
     targets = {}
     NON_SUBTARGET_DIRS = {'dts', 'image', 'files', 'base-files', 'include', 'config', 'patches', 'modules.mk'}
 
-    for base_dir in scan_dirs:
-        # Each base_dir contains repo subdirectories (e.g. repos/openwrt__openwrt/)
-        for repo_entry in sorted(base_dir.iterdir()):
-            if not repo_entry.is_dir():
-                continue
-            linux_dir = repo_entry / "target" / "linux"
-            if not linux_dir.exists():
-                continue
-            for target_entry in sorted(linux_dir.iterdir()):
-                if not target_entry.is_dir():
-                    continue
-                tname = target_entry.name
-                subtargets = []
-                makefile = target_entry / "Makefile"
-                if makefile.exists():
-                    try:
-                        content = makefile.read_text(errors='replace')
-                        m = _re.search(r'SUBTARGETS\s*:?=\s*(.+)', content)
-                        if m:
-                            subtargets = m.group(1).split()
-                    except Exception:
-                        pass
-                # Fallback: subdirectories with Makefiles (excluding non-subtarget dirs)
-                if not subtargets:
-                    for st_entry in sorted(target_entry.iterdir()):
-                        if st_entry.is_dir() and (st_entry / "Makefile").exists():
-                            if st_entry.name not in NON_SUBTARGET_DIRS:
-                                subtargets.append(st_entry.name)
-                # Merge subtargets from multiple sources
-                if tname not in targets:
-                    targets[tname] = subtargets
-                else:
-                    existing = set(targets[tname])
-                    for st in subtargets:
-                        if st not in existing:
-                            targets[tname].append(st)
+    linux_dir = repo_entry / "target" / "linux"
+    if not linux_dir.exists():
+        return targets
+    for target_entry in sorted(linux_dir.iterdir()):
+        if not target_entry.is_dir():
+            continue
+        tname = target_entry.name
+        subtargets = []
+        makefile = target_entry / "Makefile"
+        if makefile.exists():
+            try:
+                content = makefile.read_text(errors='replace')
+                m = _re.search(r'SUBTARGETS\s*:?=\s*(.+)', content)
+                if m:
+                    subtargets = m.group(1).split()
+            except Exception:
+                pass
+        # Fallback: subdirectories with Makefiles (excluding non-subtarget dirs)
+        if not subtargets:
+            for st_entry in sorted(target_entry.iterdir()):
+                if st_entry.is_dir() and (st_entry / "Makefile").exists():
+                    if st_entry.name not in NON_SUBTARGET_DIRS:
+                        subtargets.append(st_entry.name)
+        targets[tname] = subtargets
     return targets
 
 
@@ -1062,45 +1128,11 @@ def list_openwrt_profiles(build_path, target, subtarget=None):
 
 
 def list_openwrt_packages(build_path=None):
-    """Scan package/ and feeds/ directories for available package names across repo subdirs."""
-    scan_entries = []
-    if REPOS_FINAL_DIR.exists():
-        scan_entries.append(REPOS_FINAL_DIR)
-    if REPOS_DIR.exists() and REPOS_DIR not in scan_entries:
-        scan_entries.append(REPOS_DIR)
-    if build_path:
-        bp = Path(build_path)
-        if bp.exists():
-            scan_entries.append(bp)
-
-    packages = set()
-    for base in scan_entries:
-        for entry in sorted(base.iterdir()):
-            if not entry.is_dir():
-                continue
-            for pkg_dir_name in ("package", "feeds"):
-                pkg_root = entry / pkg_dir_name
-                if pkg_root.exists():
-                    for d in pkg_root.rglob("Makefile"):
-                        try:
-                            rel = d.parent.relative_to(pkg_root)
-                            parts = rel.parts
-                            # The actual package is the deepest directory name
-                            if len(parts) >= 1:
-                                pkg_name = parts[-1]
-                                # Skip top-level category-only dirs and non-package files
-                                if pkg_name not in ('patches', 'files', 'config', 'modules.mk', 'include', 'Makefile'):
-                                    # Skip if it's a top-level category dir (has subdirs but no actual packages)
-                                    if len(parts) == 1:
-                                        # Check if this dir has subdirectories (it's a category, not a package)
-                                        cat_dir = pkg_root / parts[0]
-                                        has_subdirs = any(c.is_dir() for c in cat_dir.iterdir()) if cat_dir.exists() else False
-                                        if has_subdirs:
-                                            continue  # skip category-only dirs
-                                    packages.add(pkg_name)
-                        except ValueError:
-                            pass
-    return sorted(packages)
+    """List package names from one OpenWrt source tree."""
+    return sorted({
+        package['name']
+        for package in list_openwrt_packages_with_category(build_path)
+    })
 
 
 def upload_firmware_blob(file_storage, subfolder=''):
@@ -1367,10 +1399,18 @@ def find_artifacts(session):
 
 
 def run_build(session_id, config):
+    """Run a build while holding one exclusive workspace lock."""
+    request = config if isinstance(config, BuildRequest) else BuildRequest.from_payload(config)
+    request.validate()
+    normalized = request.to_dict()
+    with workspace_lock(request.repo_url, request.branch):
+        _run_build(session_id, normalized)
+
+
+def _run_build(session_id, config):
     """Main build thread function."""
     session = build_sessions[session_id]
     session.start_time = datetime.now()
-    session.status = "starting"
     save_config_options(config)
     # Insert parent build row immediately so logs FK is satisfied during build
     session.save_to_db()
@@ -1384,21 +1424,30 @@ def run_build(session_id, config):
         session.add_output(f"  Cherry-pick: {config.get('cherry_pick_remote') or '(local)'} [{config.get('cherry_pick_branch') or 'auto'}] ({len(config.get('cherry_pick_commits') or [])} commit(s))")
 
     try:
-        session.add_output("=== [1/4] Syncing & Preparing Repositories ===")
-        if not git_operations(session, config):
-            if session.status != "stopped":
-                session.set_status("failed")
-            return
+        repos_final_path = get_prepared_repos_final(config)
+        if repos_final_path is not None:
+            session.add_output("=== [1/4] Reusing prepared repositories ===")
+            session.set_status("preparing_repos_final")
+            session.add_output(
+                "Prepared repo, branch, and cherry-picks match this build; skipping repository sync and cherry-picks."
+            )
+            copy_firmware_blobs(session, config, repos_final_path)
+        else:
+            session.add_output("=== [1/4] Syncing & Preparing Repositories ===")
+            if not git_operations(session, config):
+                if session.status != "stopped":
+                    session.set_status("failed")
+                return
 
-        if session.status == "stopped":
-            return
+            if session.status == "stopped":
+                return
 
-        session.add_output("=== [1.5/4] Preparing repos_final merged workspace ===")
-        repos_final_path = prepare_repos_final(session, config)
-        if repos_final_path is None:
-            if session.status != "stopped":
-                session.set_status("failed")
-            return
+            session.add_output("=== [1.5/4] Preparing repos_final merged workspace ===")
+            repos_final_path = prepare_repos_final(session, config)
+            if repos_final_path is None:
+                if session.status != "stopped":
+                    session.set_status("failed")
+                return
 
         if session.status == "stopped":
             return
@@ -1499,6 +1548,10 @@ def menuconfig_page():
 def menuconfig_packages():
     """List packages from repos_final/ with current selection state from last build config, grouped by category."""
     try:
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
+
         target = request.args.get('target', '').strip()
         subtarget = request.args.get('subtarget', '').strip() or None
         profile = request.args.get('profile', '').strip() or None
@@ -1519,33 +1572,22 @@ def menuconfig_packages():
         except Exception:
             pass
 
-        scan_dirs = []
-        if REPOS_FINAL_DIR.exists():
-            scan_dirs.append(REPOS_FINAL_DIR)
-        # Only read from repos_final; do not fall back to repos/ cache
+        if target:
+            linux_dir = repo_entry / "target" / "linux" / target
+            if subtarget:
+                linux_dir = linux_dir / subtarget
+            if not linux_dir.exists():
+                return jsonify({'error': f"Target path not found in repos_final: {target}"}), 404
 
-        for d in scan_dirs:
-            for repo_entry in sorted(d.iterdir()):
-                if not repo_entry.is_dir():
-                    continue
-                # Filter by target/subtarget if specified
-                if target:
-                    linux_dir = repo_entry / "target" / "linux" / target
-                    if subtarget:
-                        linux_dir = linux_dir / subtarget
-                    if not linux_dir.exists():
-                        continue
-
-                pkgs = list_openwrt_packages_with_category(repo_entry)
-                for p in pkgs:
-                    key = f"{p['category']}/{p['name']}"
-                    if key not in seen_keys:
-                        seen_keys.add(key)
-                        packages.append({
-                            'name': p['name'],
-                            'selected': p['name'] in selected,
-                            'category': p['category'],
-                        })
+        for package in list_openwrt_packages_with_category(repo_entry):
+            key = f"{package['category']}/{package['name']}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                packages.append({
+                    'name': package['name'],
+                    'selected': package['name'] in selected,
+                    'category': package['category'],
+                })
         packages.sort(key=lambda x: (x['category'], x['name']))
         return jsonify({'packages': packages, 'target': target, 'subtarget': subtarget, 'profile': profile})
     except Exception as e:
@@ -1772,7 +1814,12 @@ def active_build():
 
 @app.route('/api/start_build', methods=['POST'])
 def start_build():
-    config = request.json or {}
+    try:
+        build_request = BuildRequest.from_payload(request.json or {})
+        build_request.validate()
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    config = build_request.to_dict()
     session_id = str(uuid.uuid4())
     session = BuildSession(session_id, config)
     build_sessions[session_id] = session
@@ -1978,6 +2025,12 @@ def fresh_build():
     data = request.json or {}
     config = data.get('config', {})
     config['fresh_build'] = True
+    try:
+        build_request = BuildRequest.from_payload(config)
+        build_request.validate()
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    config = build_request.to_dict()
 
     session_id = str(uuid.uuid4())
     session = BuildSession(session_id, config)
@@ -2393,9 +2446,12 @@ def delete_saved_option(option_id):
 
 @app.route('/api/repos_final/targets', methods=['GET'])
 def repos_final_targets():
-    """Discover targets/subtargets from repos_final/ and repos/ OpenWrt trees."""
+    """Discover targets/subtargets from the selected repos_final source only."""
     try:
-        targets = list_openwrt_targets()
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
+        targets = list_openwrt_targets(repo_entry)
         return jsonify({'targets': targets})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -2405,26 +2461,14 @@ def repos_final_targets():
 def repos_final_profiles():
     """Discover profiles for a target/subtarget by parsing image .mk files."""
     try:
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
         target = request.args.get('target', '').strip()
         subtarget = request.args.get('subtarget', '').strip() or None
         if not target:
             return jsonify({'error': 'target parameter required'}), 400
-        profiles = []
-        seen = set()
-        scan_dirs = []
-        if REPOS_FINAL_DIR.exists():
-            scan_dirs.append(REPOS_FINAL_DIR)
-        if REPOS_DIR.exists():
-            scan_dirs.append(REPOS_DIR)
-        for base_dir in scan_dirs:
-            for entry in sorted(base_dir.iterdir()):
-                if not entry.is_dir():
-                    continue
-                profs = list_openwrt_profiles(entry, target, subtarget)
-                for p in profs:
-                    if p not in seen:
-                        seen.add(p)
-                        profiles.append(p)
+        profiles = list_openwrt_profiles(repo_entry, target, subtarget)
         return jsonify({'target': target, 'subtarget': subtarget, 'profiles': sorted(profiles)})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -2432,26 +2476,12 @@ def repos_final_profiles():
 
 @app.route('/api/repos_final/packages', methods=['GET'])
 def repos_final_packages():
-    """List available packages from repos_final/ and repos/ package/ and feeds/ dirs."""
+    """List packages from the selected repos_final tree only."""
     try:
-        packages = []
-        scan_dirs = []
-        if REPOS_FINAL_DIR.exists():
-            scan_dirs.append(REPOS_FINAL_DIR)
-        if REPOS_DIR.exists():
-            scan_dirs.append(REPOS_DIR)
-        seen = set()
-        for d in scan_dirs:
-            for entry in sorted(d.iterdir()):
-                if not entry.is_dir():
-                    continue
-                pkgs = list_openwrt_packages(entry)
-                for p in pkgs:
-                    if p not in seen:
-                        seen.add(p)
-                        packages.append(p)
-        packages.sort()
-        return jsonify({'packages': packages})
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
+        return jsonify({'packages': list_openwrt_packages(repo_entry)})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -2460,7 +2490,8 @@ class _TempSession:
     """Lightweight session-like object for standalone repos_final build API."""
     def __init__(self, session_id):
         self.session_id = session_id
-        self.status = "pending"
+        self.state = BuildStateMachine("pending")
+        self.status = self.state.status
         self.output = []
         self._lock = threading.Lock()
         self._proc_lock = threading.Lock()
@@ -2474,7 +2505,11 @@ class _TempSession:
         print(entry)
 
     def set_status(self, status):
-        self.status = status
+        try:
+            self.status = self.state.transition(status)
+        except Exception:
+            return False
+        return True
 
 
 @app.route('/api/repos_final/build', methods=['POST'])
@@ -2491,7 +2526,8 @@ def repos_final_build():
 
     temp_session = _TempSession(f"repos_final_{uuid.uuid4().hex[:8]}")
     try:
-        result = prepare_repos_final(temp_session, config)
+        with workspace_lock(repo_url, branch):
+            result = prepare_repos_final(temp_session, config)
         if result is None:
             return jsonify({'error': 'Failed to prepare repos_final', 'output': temp_session.output}), 500
         return jsonify({
@@ -2522,28 +2558,74 @@ def repos_final_feeds():
 
     temp_session = _TempSession(f"repos_final_feeds_{uuid.uuid4().hex[:8]}")
     try:
-        session = temp_session
-        session.build_path = repos_final_path
+        with workspace_lock(repo_url, branch):
+            session = temp_session
+            session.build_path = repos_final_path
 
-        session.set_status("updating_feeds")
-        session.add_output("=== Feeds Update on repos_final ===")
-        ret = run_command(session, "./scripts/feeds update -a", cwd=repos_final_path)
-        if ret != 0:
-            return jsonify({'error': 'feeds update failed', 'output': session.output}), 500
+            session.set_status("updating_feeds")
+            session.add_output("=== Feeds Update on repos_final ===")
+            ret = run_command(session, "./scripts/feeds update -a", cwd=repos_final_path)
+            if ret != 0:
+                return jsonify({'error': 'feeds update failed', 'output': session.output}), 500
 
-        if session.status == "stopped":
-            return jsonify({'error': 'stopped', 'output': session.output}), 500
+            if session.status == "stopped":
+                return jsonify({'error': 'stopped', 'output': session.output}), 500
 
-        session.add_output("=== Feeds Install on repos_final ===")
-        ret = run_command(session, "./scripts/feeds install -a", cwd=repos_final_path)
-        if ret != 0:
-            return jsonify({'error': 'feeds install failed', 'output': session.output}), 500
+            session.add_output("=== Feeds Install on repos_final ===")
+            ret = run_command(session, "./scripts/feeds install -a", cwd=repos_final_path)
+            if ret != 0:
+                return jsonify({'error': 'feeds install failed', 'output': list(session.output)}), 500
 
+            return jsonify({
+                'status': 'ok',
+                'repos_final_path': str(repos_final_path),
+                'output': session.output,
+            })
+    except Exception as e:
+        return jsonify({'error': str(e), 'output': temp_session.output}), 500
+
+
+@app.route('/api/repos_final/firmware_blob', methods=['POST'])
+def repos_final_firmware_blob():
+    """Copy or remove one selected firmware blob from the prepared source overlay."""
+    if has_active_build():
+        return jsonify({'error': 'A build is already running.'}), 409
+
+    data = request.json or {}
+    repo_url = validate_repo_url(data.get('repo_url', ''))
+    branch = (data.get('branch') or 'main').strip() or 'main'
+    blob_rel_path = data.get('rel_path')
+    selected = data.get('selected')
+    if not repo_url:
+        return jsonify({'error': 'Invalid repository URL'}), 400
+    if not isinstance(selected, bool):
+        return jsonify({'error': 'selected must be a boolean'}), 400
+
+    repo_hash = hashlib.md5(f"{repo_url}_{branch}".encode()).hexdigest()[:8]
+    repos_final_path = REPOS_FINAL_DIR / f"openwrt_{repo_hash}"
+    if not repos_final_path.exists() or not is_valid_git_repo(repos_final_path):
+        return jsonify({'error': 'repos_final not found. Copy main repo + apply cherry-picks first.'}), 404
+
+    temp_session = _TempSession(f"firmware_blob_{uuid.uuid4().hex[:8]}")
+    try:
+        with workspace_lock(repo_url, branch):
+            if has_active_build():
+                return jsonify({'error': 'A build is already running.'}), 409
+            if selected:
+                dest = stage_firmware_blob(temp_session, repos_final_path, blob_rel_path)
+                action = 'copied'
+            else:
+                dest = unstage_firmware_blob(temp_session, repos_final_path, blob_rel_path)
+                action = 'removed'
         return jsonify({
-            'status': 'ok',
-            'repos_final_path': str(repos_final_path),
-            'output': session.output,
+            'status': action,
+            'path': str(dest),
+            'output': temp_session.output,
         })
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({'error': str(exc)}), 404
     except Exception as e:
         return jsonify({'error': str(e), 'output': temp_session.output}), 500
 

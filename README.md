@@ -28,6 +28,15 @@ python app.py
 
 Then open `http://localhost:5000` in your browser.
 
+## Project Layout
+
+- `app.py` - Flask application setup and build workflow
+- `app_config.py` - shared filesystem paths
+- `database.py` - SQLite connection and schema initialization
+- `webui/templates/` - Jinja HTML page templates
+- `webui/static/css/` - page-specific stylesheets
+- `webui/static/js/` - page-specific browser scripts
+
 ## Build Flow
 
 1. **Configure**: Set repository URL, branch, packages, and cherry-pick commits
