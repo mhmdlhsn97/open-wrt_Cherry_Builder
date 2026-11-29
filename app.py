@@ -37,6 +37,7 @@ from database import DB_PATH, get_db, init_db
 from build_request import BuildRequest
 from build_state import BuildStateMachine, ACTIVE_STATUSES as STATE_ACTIVE_STATUSES
 from build_locks import repository_lock, workspace_lock
+from kconfig import KconfigParser, KconfigSymbol, KconfigMenu, KconfigComment, KconfigChoice
 
 app = Flask(
     __name__,
@@ -1643,6 +1644,243 @@ def list_openwrt_packages_with_category(build_path):
     return packages
 
 
+# --- Kconfig / menuconfig APIs ---
+
+_kconfig_parsers = {}
+
+
+def _get_kconfig_parser(repo_url, branch):
+    """Get or create a KconfigParser for the given repos_final source."""
+    key = f"{repo_url}|{branch}"
+    if key in _kconfig_parsers:
+        return _kconfig_parsers[key]
+    repos_final_path = repos_final_path_for_config({'repo_url': repo_url, 'branch': branch})
+    if not repos_final_path or not repos_final_path.exists():
+        return None
+    parser = KconfigParser(str(repos_final_path))
+    _kconfig_parsers[key] = parser
+    return parser
+
+
+def _parse_kconfig_tree(parser, target=None):
+    """Parse the full Kconfig tree for a repos_final source, optionally filtered by target."""
+    parser._source_stack.clear()
+    parser.tree = []
+
+    # Parse top-level target Config.in (target symbols and architecture symbols)
+    target_config = Path(parser.root_dir) / "target" / "Config.in"
+    if target_config.exists():
+        parser._parse_file(str(target_config), parser.tree)
+
+    # If a target is selected, parse target-specific Config.in files
+    if target:
+        target_dir = Path(parser.root_dir) / "target" / "linux" / target
+        if target_dir.exists():
+            target_config_in = target_dir / "Config.in"
+            if target_config_in.exists():
+                parser._parse_file(str(target_config_in), parser.tree)
+            # Also parse image Config.in files for profiles
+            image_dir = target_dir / "image"
+            if image_dir.exists():
+                for config_in in sorted(image_dir.glob("Config.in")):
+                    parser._parse_file(str(config_in), parser.tree)
+
+    # Parse package Config.in files from package/ and feeds/
+    for pkg_root_name in ("package", "feeds"):
+        pkg_root = Path(parser.root_dir) / pkg_root_name
+        if not pkg_root.exists():
+            continue
+        for config_in in sorted(pkg_root.rglob("Config.in")):
+            parser._parse_file(str(config_in), parser.tree)
+
+    return parser.flatten(parser.tree)
+
+
+@app.route('/api/kconfig/targets', methods=['GET'])
+def kconfig_targets():
+    """Get available targets from the repos_final target/linux directory structure."""
+    try:
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
+
+        linux_dir = repo_entry / "target" / "linux"
+        if not linux_dir.exists():
+            return jsonify({'targets': []})
+
+        targets = []
+        for target_entry in sorted(linux_dir.iterdir()):
+            if not target_entry.is_dir():
+                continue
+            tname = target_entry.name
+            # Read subtargets from Makefile
+            subtargets = []
+            makefile = target_entry / "Makefile"
+            if makefile.exists():
+                try:
+                    content = makefile.read_text(errors='replace')
+                    import re as _re
+                    m = _re.search(r'SUBTARGETS\s*:?=\s*(.+)', content)
+                    if m:
+                        subtargets = m.group(1).split()
+                except Exception:
+                    pass
+            targets.append({
+                'name': tname,
+                'subtargets': subtargets,
+            })
+
+        return jsonify({'targets': targets})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/kconfig/symbols', methods=['GET'])
+def kconfig_symbols():
+    """Get the full Kconfig symbol tree for the selected repos_final source."""
+    try:
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
+
+        repo_url = request.args.get('repo_url', '')
+        branch = request.args.get('branch', '')
+        target = request.args.get('target', '').strip() or None
+
+        parser = _get_kconfig_parser(repo_url, branch)
+        if parser is None:
+            return jsonify({'error': 'Kconfig parser not available'}), 404
+
+        # Load existing .config values if available
+        config_path = None
+        if target:
+            config_path = repo_entry / ".config"
+        flat = _parse_kconfig_tree(parser, target)
+
+        # Convert to serializable format
+        nodes = []
+        for entry in flat:
+            node = entry['node']
+            if isinstance(node, KconfigSymbol):
+                nodes.append({
+                    'type': 'symbol',
+                    'depth': entry['depth'],
+                    'name': node.name,
+                    'sym_type': node.type,
+                    'prompt': node.prompt,
+                    'help': node.help_text,
+                    'depends_on': node.depends_on,
+                    'default': node.default,
+                    'select': node.select,
+                    'visible': node.visible,
+                    'value': node.value,
+                })
+            elif isinstance(node, KconfigMenu):
+                nodes.append({
+                    'type': 'menu',
+                    'depth': entry['depth'],
+                    'name': node.name,
+                    'depends_on': node.depends_on,
+                    'visible': node.visible,
+                })
+            elif isinstance(node, KconfigComment):
+                nodes.append({
+                    'type': 'comment',
+                    'depth': entry['depth'],
+                    'text': node.text,
+                    'depends_on': node.depends_on,
+                    'visible': node.visible,
+                })
+            elif isinstance(node, KconfigChoice):
+                nodes.append({
+                    'type': 'choice',
+                    'depth': entry['depth'],
+                    'name': node.name or 'Target',
+                    'depends_on': node.depends_on,
+                    'visible': node.visible,
+                    'children': [c.name for c in node.children if isinstance(c, KconfigSymbol)],
+                })
+
+        return jsonify({
+            'symbols': nodes,
+            'target': target,
+            'total': len(nodes),
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/kconfig/config', methods=['GET'])
+def kconfig_config():
+    """Read current .config values for the selected repos_final source."""
+    try:
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
+
+        target = request.args.get('target', '').strip() or None
+        repo_url = request.args.get('repo_url', '')
+        branch = request.args.get('branch', '')
+
+        parser = _get_kconfig_parser(repo_url, branch)
+        if parser is None:
+            return jsonify({'error': 'Kconfig parser not available'}), 404
+
+        config_path = None
+        if target:
+            config_path = Path(parser.root_dir) / "target" / "linux" / target / ".config"
+            if not config_path.exists():
+                # Try top-level .config
+                config_path = Path(parser.root_dir) / ".config"
+        else:
+            config_path = Path(parser.root_dir) / ".config"
+
+        values = {}
+        if config_path and config_path.exists():
+            parser.load_config(str(config_path))
+            for name, val in parser._config_values.items():
+                values[name] = val
+
+        return jsonify({'config': values, 'config_path': str(config_path) if config_path else None})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/kconfig/save', methods=['POST'])
+def kconfig_save():
+    """Save .config with user selections."""
+    try:
+        data = request.json or {}
+        repo_url = validate_repo_url(data.get('repo_url', ''))
+        branch = (data.get('branch') or '').strip()
+        target = (data.get('target') or '').strip()
+        selections = data.get('selections', {})
+
+        if not repo_url or not branch:
+            return jsonify({'error': 'repo_url and branch are required'}), 400
+
+        parser = _get_kconfig_parser(repo_url, branch)
+        if parser is None:
+            return jsonify({'error': 'Kconfig parser not available'}), 404
+
+        # Determine config path
+        if target:
+            config_path = Path(parser.root_dir) / "target" / "linux" / target / ".config"
+        else:
+            config_path = Path(parser.root_dir) / ".config"
+
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        parser.save_config(str(config_path), selections)
+
+        return jsonify({
+            'status': 'saved',
+            'config_path': str(config_path),
+            'saved_count': len(selections),
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
 # --- Repo Cache & Branch Discovery APIs ---
 
 @app.route('/api/repos')
@@ -2936,6 +3174,24 @@ def handle_disconnect():
 
 
 if __name__ == '__main__':
+    import argparse
+    cli_parser = argparse.ArgumentParser(
+        description='OpenWrt Custom Firmware Builder - Web Server and CLI tools')
+    sub = cli_parser.add_subparsers(dest='command')
+    mcfg = sub.add_parser('menuconfig', help='Run CLI-level Kconfig menuconfig (terminal UI)')
+    mcfg.add_argument('repos_final', help='Path to prepared repos_final source tree')
+    mcfg.add_argument('--target', default='', help='Optional OpenWrt target filter')
+    mcfg.add_argument('--config', default='', help='Path to .config file (default: <repos_final>/.config)')
+    args = cli_parser.parse_args()
+
+    if args.command == 'menuconfig':
+        from cli_menuconfig import run_menuconfig
+        raise SystemExit(run_menuconfig(
+            args.repos_final,
+            target=args.target or None,
+            config_path=args.config or None,
+        ))
+
     host = os.environ.get('HOST', '0.0.0.0')
     port = int(os.environ.get('PORT', 5000))
     debug = os.environ.get('DEBUG', 'false').lower() in ('1', 'true', 'yes')

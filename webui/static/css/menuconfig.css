@@ -1,18 +1,66 @@
 body { background: #f4f6f9; }
-        .navbar-dark { background: #2d3748; }
-        .accordion-item { border: 1px solid #dee2e6; margin-bottom: 0.5rem; border-radius: 0.5rem; overflow: hidden; }
-        .accordion-header { background: #e9ecef; }
-        .accordion-button { font-weight: 600; color: #495057; }
-        .accordion-button:not(.collapsed) { background: #0d6efd; color: #fff; }
-        .accordion-body { padding: 0.5rem 1rem; }
-        .pkg-item { border-bottom: 1px solid #f1f1f1; padding: 0.5rem 0.5rem; display: flex; align-items: center; gap: 0.75rem; cursor: pointer; transition: background 0.1s; }
-        .pkg-item:hover { background: #f8f9fa; }
-        .pkg-item.selected { background: #eef5ff; border-left: 3px solid #0d6efd; }
-        .pkg-checkbox { width: 1.1rem; height: 1.1rem; flex-shrink: 0; }
-        .pkg-name { font-size: 0.875rem; font-weight: normal; color: #0d6efd; flex: 1; min-width: 0; }
-        .pkg-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .pkg-badge { font-size: 0.65rem; padding: 0.2em 0.5em; background: #e2e3e5; color: #495057; border-radius: 0.25rem; white-space: nowrap; }
-        .cat-count { float: right; font-size: 0.75rem; color: #6c757d; background: #e9ecef; padding: 0.15em 0.5em; border-radius: 1rem; }
-        .search-box { max-width: 400px; }
-        .empty-state { text-align: center; padding: 2rem; color: #6c757d; }
-        .btn-select-all { font-size: 0.75rem; padding: 0.2rem 0.5rem; }
+.navbar-dark { background: #2d3748; }
+
+/* Tree structure — CLI-like indentation */
+.kconfig-tree { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.875rem; line-height: 1.4; }
+.kconfig-tree .depth-indent { display: inline-block; }
+.kconfig-tree .kconfig-menu { margin: 2px 0; border: 1px solid #dee2e6; border-radius: 4px; overflow: hidden; }
+.kconfig-tree .kconfig-menu-header {
+    background: #e9ecef;
+    color: #495057;
+    font-weight: 600;
+    padding: 0.45rem 0.75rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    border-bottom: 1px solid #dee2e6;
+    user-select: none;
+}
+.kconfig-tree .kconfig-menu-header:hover { background: #dee2e6; }
+.kconfig-tree .kconfig-menu-header .fa-chevron-right,
+.kconfig-tree .kconfig-menu-header .fa-chevron-down { width: 1rem; text-align: center; flex-shrink: 0; }
+.kconfig-tree .kconfig-menu-body { padding: 0.5rem 0.75rem 0.75rem; background: #fff; }
+.kconfig-tree .kconfig-menu-body .depth-indent { margin-left: 1rem; }
+
+.kconfig-tree .kconfig-symbol-item {
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0.35rem 0.6rem;
+    margin: 2px 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    transition: background 0.1s, border-color 0.1s;
+    user-select: none;
+}
+.kconfig-tree .kconfig-symbol-item:hover { background: #f8f9fa; }
+.kconfig-tree .kconfig-symbol-item.kconfig-selected { background: #eef5ff; border-color: #0d6efd; border-left: 3px solid #0d6efd; }
+.kconfig-tree .kconfig-symbol-item.kconfig-disabled { opacity: 0.5; cursor: not-allowed; background: #f1f1f1; }
+
+.kconfig-checkbox-wrapper { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+.kconfig-checkbox { width: 1.15rem; height: 1.15rem; flex-shrink: 0; cursor: pointer; }
+.kconfig-text-input { width: 9rem; font-family: inherit; font-size: inherit; padding: 0.2rem 0.4rem; }
+
+.kconfig-symbol-name { flex: 1; min-width: 0; }
+.kconfig-symbol-name strong { color: #212529; }
+.kconfig-prompt { color: #6c757d; font-weight: normal; }
+.kconfig-check-icon { width: 1.1rem; text-align: center; flex-shrink: 0; font-size: 0.9rem; }
+
+.kconfig-tree .kconfig-comment {
+    color: #6c757d;
+    font-style: italic;
+    padding: 0.35rem 0.6rem;
+    margin: 2px 0;
+    border-radius: 4px;
+    user-select: none;
+}
+
+.kconfig-tree .kconfig-choice { margin: 4px 0; border: 1px solid #ced4da; border-radius: 4px; overflow: hidden; }
+.kconfig-tree .kconfig-choice .kconfig-menu-header { background: #e2e3e5; color: #383f44; }
+
+.empty-state { text-align: center; padding: 2rem; color: #6c757d; }
+.empty-state.text-danger { color: #dc3545; }
+
+.btn-select-all { font-size: 0.75rem; padding: 0.2rem 0.5rem; }

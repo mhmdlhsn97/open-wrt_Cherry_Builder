@@ -1,299 +1,552 @@
 if (typeof window.readBuildDraft !== 'function') {
     const draftStorageKey = 'openwrt-builder-draft-v1';
     window.readBuildDraft = function () {
-try {
-    const value = sessionStorage.getItem(draftStorageKey);
-    if (!value) return null;
-    const draft = JSON.parse(value);
-    return draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : null;
-} catch (error) {
-    console.error('Failed to read saved build draft:', error);
-    return null;
-}
+        try {
+            const value = sessionStorage.getItem(draftStorageKey);
+            if (!value) return null;
+            const draft = JSON.parse(value);
+            return draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : null;
+        } catch (error) {
+            console.error('Failed to read saved build draft:', error);
+            return null;
+        }
     };
     window.writeBuildDraft = function (draft) {
-try {
-    sessionStorage.setItem(draftStorageKey, JSON.stringify(draft));
-    return true;
-} catch (error) {
-    console.error('Failed to save build draft:', error);
-    return false;
-}
+        try {
+            sessionStorage.setItem(draftStorageKey, JSON.stringify(draft));
+            return true;
+        } catch (error) {
+            console.error('Failed to save build draft:', error);
+            return false;
+        }
     };
     window.mergeBuildDraft = function (updates) {
-return window.writeBuildDraft({
-    ...(window.readBuildDraft() || {}),
-    ...updates,
-    updated_at: new Date().toISOString(),
-});
+        return window.writeBuildDraft({
+            ...(window.readBuildDraft() || {}),
+            ...updates,
+            updated_at: new Date().toISOString(),
+        });
     };
 }
 
-const socket = io();
-        let categories = {}; // categoryName -> { packages: [...], packageCount: N }
-        let targetsMap = {}; // target -> [subtargets]
-const draftAtLoad = window.readBuildDraft();
-const hasDraftPackageSelection = Array.isArray(draftAtLoad?.packages);
-let selectedPackages = new Set(hasDraftPackageSelection ? draftAtLoad.packages : []);
-let initializedPackageSelection = false;
+// --- State ---
+let targetsData = []; // [{name, subtargets: []}]
+let subtargetsMap = {}; // target -> [subtargets]
+let symbols = []; // flattened node list from API
+let symbolMap = {}; // name -> symbol object
+let selectedValues = {}; // name -> value (y/n/m/string)
+let treeExpanded = {}; // nodeId -> bool
+let selectedSymbolName = null; // currently selected symbol for help
+let currentTarget = '';
+let currentSubtarget = '';
+let searchQuery = '';
 
-        // --- Init ---
-        async function init() {
-            await loadTargets();
-            await loadPackages();
+// --- DOM elements ---
+const elTarget = document.getElementById('menuTarget');
+const elSubtarget = document.getElementById('menuSubtarget');
+const elSearch = document.getElementById('kconfigSearch');
+const elTree = document.getElementById('kconfigTree');
+const elStats = document.getElementById('kconfigStats');
+const elHelp = document.getElementById('kconfigHelp');
+const elHelpContent = document.getElementById('kconfigHelpContent');
+const elLoading = document.getElementById('kconfigLoading');
+const elStatus = document.getElementById('kconfigStatus');
+
+let draftAtLoad = null;
+try {
+    draftAtLoad = window.readBuildDraft();
+} catch (e) {}
+
+// --- Init ---
+async function init() {
+    setStatus('Loading targets...');
+    await loadTargets();
+    await loadSymbols();
+    setStatus('Ready');
+}
+
+function setStatus(msg) {
+    elStatus.textContent = msg;
+}
+
+// --- Targets ---
+async function loadTargets() {
+    const repoUrl = draftAtLoad?.repo_url || '';
+    const branch = draftAtLoad?.branch || '';
+    if (!repoUrl || !branch) {
+        elTarget.innerHTML = '<option value="">Open Menuconfig from the builder after selecting a repository and branch</option>';
+        elSubtarget.disabled = true;
+        return;
+    }
+
+    try {
+        const params = new URLSearchParams({ repo_url: repoUrl, branch: branch });
+        const res = await fetch(`/api/kconfig/targets?${params}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load targets');
+
+        targetsData = data.targets || [];
+        subtargetsMap = {};
+        targetsData.forEach(t => { subtargetsMap[t.name] = t.subtargets || []; });
+
+        elTarget.innerHTML = '<option value="">Select target...</option>';
+        targetsData.forEach(t => {
+            elTarget.innerHTML += `<option value="${escapeAttr(t.name)}">${escapeHtml(t.name)}</option>`;
+        });
+
+        if (draftAtLoad?.target && targetsData.find(t => t.name === draftAtLoad.target)) {
+            elTarget.value = draftAtLoad.target;
+            currentTarget = draftAtLoad.target;
         }
 
-        // --- Targets / Subtargets / Profiles ---
-        async function loadTargets() {
-            if (!draftAtLoad?.repo_url || !draftAtLoad?.branch) {
-                document.getElementById('menuTarget').innerHTML =
-                    '<option value="">Open Menuconfig from the builder after selecting a repository and branch</option>';
-                return;
-            }
+        updateSubtargetSelect();
+    } catch (err) {
+        console.error('Failed to load targets:', err);
+        elTarget.innerHTML = `<option value="">ERROR: ${escapeHtml(err.message)}</option>`;
+    }
+}
 
-            try {
-                const params = new URLSearchParams({
-                    repo_url: draftAtLoad.repo_url,
-                    branch: draftAtLoad.branch,
-                });
-                const res = await fetch(`/api/repos_final/targets?${params}`);
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Failed to load repos_final targets');
-                targetsMap = data.targets || {};
-                const sel = document.getElementById('menuTarget');
-                sel.innerHTML = '<option value="">All targets</option>';
-                Object.keys(targetsMap).forEach(t => {
-                    sel.innerHTML += `<option value="${escapeAttr(t)}">${escapeHtml(t)}</option>`;
-                });
-                if (draftAtLoad?.target && targetsMap[draftAtLoad.target]) {
-                    sel.value = draftAtLoad.target;
-                }
-            } catch (err) {
-                console.error('Failed to load targets:', err);
-                document.getElementById('menuTarget').innerHTML =
-                    `<option value="">ERROR: ${escapeHtml(err.message)}</option>`;
+function updateSubtargetSelect() {
+    const target = elTarget.value;
+    currentTarget = target;
+    elSubtarget.disabled = !target;
+    elSubtarget.innerHTML = '<option value="">All subtargets</option>';
+
+    if (target) {
+        (subtargetsMap[target] || []).forEach(st => {
+            elSubtarget.innerHTML += `<option value="${escapeAttr(st)}">${escapeHtml(st)}</option>`;
+        });
+        if (draftAtLoad?.target === target && draftAtLoad?.subtarget) {
+            elSubtarget.value = draftAtLoad.subtarget;
+            currentSubtarget = draftAtLoad.subtarget;
+        } else {
+            elSubtarget.value = '';
+            currentSubtarget = '';
+        }
+    } else {
+        elSubtarget.value = '';
+        currentSubtarget = '';
+    }
+}
+
+// --- Symbols ---
+async function loadSymbols() {
+    const repoUrl = draftAtLoad?.repo_url || '';
+    const branch = draftAtLoad?.branch || '';
+    if (!repoUrl || !branch) {
+        elTree.innerHTML = '<div class="empty-state text-danger">Open Menuconfig from the builder after selecting a repository and branch.</div>';
+        return;
+    }
+
+    const target = elTarget.value || '';
+    const subtarget = elSubtarget.value || '';
+
+    try {
+        setStatus('Loading Kconfig symbols...');
+        const params = new URLSearchParams({ repo_url: repoUrl, branch: branch });
+        if (target) params.set('target', target);
+        if (subtarget) params.set('subtarget', subtarget);
+
+        const res = await fetch(`/api/kconfig/symbols?${params}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load symbols');
+
+        symbols = data.symbols || [];
+        buildSymbolMap();
+        loadExistingConfig();
+        renderTree();
+        setStatus(`Loaded ${symbols.length} symbols`);
+    } catch (err) {
+        console.error('Failed to load symbols:', err);
+        elTree.innerHTML = `<div class="empty-state text-danger">ERROR: ${escapeHtml(err.message)}</div>`;
+        setStatus('Error loading symbols');
+    }
+}
+
+function buildSymbolMap() {
+    symbolMap = {};
+    selectedValues = {};
+    symbols.forEach(node => {
+        if (node.type === 'symbol') {
+            symbolMap[node.name] = node;
+            // Initialize from draft or default
+            if (draftAtLoad?.kconfig && draftAtLoad.kconfig[node.name] !== undefined) {
+                selectedValues[node.name] = draftAtLoad.kconfig[node.name];
+            } else if (node.default && node.default.length > 0) {
+                selectedValues[node.name] = node.default[0];
+            } else if (node.sym_type === 'bool') {
+                selectedValues[node.name] = 'n';
             }
         }
+    });
+}
 
-        async function loadPackages() {
-            if (!draftAtLoad?.repo_url || !draftAtLoad?.branch) {
-                document.getElementById('categoryAccordion').innerHTML =
-                    '<div class="empty-state text-danger">Open Menuconfig from the builder after selecting a repository and branch.</div>';
-                return;
-            }
+function loadExistingConfig() {
+    const repoUrl = draftAtLoad?.repo_url || '';
+    const branch = draftAtLoad?.branch || '';
+    const target = elTarget.value || '';
 
-            const target = document.getElementById('menuTarget').value;
-            const stSel = document.getElementById('menuSubtarget');
-            const pSel = document.getElementById('menuProfile');
-            let subtarget = stSel.value;
-            const profile = pSel.value;
-
-            if (target) {
-                stSel.disabled = false;
-                stSel.innerHTML = '<option value="">All subtargets</option>';
-                (targetsMap[target] || []).forEach(st => {
-                    stSel.innerHTML += `<option value="${escapeAttr(st)}">${escapeHtml(st)}</option>`;
-                });
-                if (!subtarget && draftAtLoad?.target === target) {
-                    stSel.value = draftAtLoad.subtarget || '';
-                } else {
-                    stSel.value = subtarget;
+    fetch(`/api/kconfig/config?repo_url=${encodeURIComponent(repoUrl)}&branch=${encodeURIComponent(branch)}` + (target ? `&target=${encodeURIComponent(target)}` : ''))
+        .then(res => res.json())
+        .then(data => {
+            const config = data.config || {};
+            Object.keys(config).forEach(name => {
+                if (symbolMap[name]) {
+                    selectedValues[name] = config[name];
                 }
-                subtarget = stSel.value;
-                pSel.disabled = false;
-            } else {
-                stSel.disabled = true;
-                pSel.disabled = true;
-                stSel.innerHTML = '<option value="">All subtargets</option>';
-                pSel.innerHTML = '<option value="">All profiles</option>';
-            }
-
-            try {
-                const url = new URL('/api/menuconfig/packages', window.location.origin);
-                url.searchParams.set('repo_url', draftAtLoad.repo_url);
-                url.searchParams.set('branch', draftAtLoad.branch);
-                if (target) url.searchParams.set('target', target);
-                if (subtarget) url.searchParams.set('subtarget', subtarget);
-                if (profile) url.searchParams.set('profile', profile);
-
-                const res = await fetch(url);
-                const data = await res.json();
-                if (!res.ok) {
-                    document.getElementById('categoryAccordion').innerHTML = `<div class="empty-state text-danger">ERROR: ${escapeHtml(data.error)}</div>`;
-                    return;
-                }
-                if (!hasDraftPackageSelection && !initializedPackageSelection) {
-                    selectedPackages = new Set(
-                        (data.packages || []).filter(pkg => pkg.selected).map(pkg => pkg.name)
-                    );
-                    initializedPackageSelection = true;
-                }
-                categories = groupPackagesByCategory(data.packages || []);
-                renderCategories();
-            } catch (err) {
-                console.error('Failed to load packages:', err);
-                document.getElementById('categoryAccordion').innerHTML = `<div class="empty-state text-danger">ERROR: ${err.message}</div>`;
-            }
-        }
-
-        // Group packages by their category (e.g. "network", "libs", "utils")
-        function groupPackagesByCategory(packages) {
-            const grouped = {};
-            packages.forEach(p => {
-                const cat = p.category || 'other';
-                if (!grouped[cat]) {
-                    grouped[cat] = { name: cat, packages: [] };
-                }
-                grouped[cat].packages.push(p);
             });
-            // Sort categories by name, with common ones first
-            const order = ['network', 'libs', 'utils', 'kernel', 'boot', 'firmware', 'devel', 'system', 'other'];
-            const sorted = order.filter(c => grouped[c]);
-            Object.keys(grouped).filter(c => !order.includes(c)).forEach(c => sorted.push(c));
-            const result = {};
-            sorted.forEach(c => { result[c] = grouped[c]; });
-            return result;
+            renderTree();
+        })
+        .catch(err => {
+            // Config file may not exist yet - that's OK
+            console.log('No existing .config found:', err.message);
+        });
+}
+
+// --- Tree rendering ---
+function renderTree() {
+    const q = elSearch.value.toLowerCase().trim();
+    searchQuery = q;
+
+    // Build filtered tree structure
+    const rootNodes = [];
+    let visibleCount = 0;
+    let selectedCount = 0;
+
+    // Group nodes by depth, building a tree
+    const depthMap = {};
+    symbols.forEach((node, idx) => {
+        if (!node.visible && !q) return;
+        if (q && !matchesSearch(node, q)) return;
+
+        const nodeId = 'node_' + idx;
+        node._id = nodeId;
+        node._depth = node.depth;
+
+        // Check if matches search or has a parent that matches
+        const matches = q ? matchesSearch(node, q) : true;
+        if (matches) visibleCount++;
+        if (node.type === 'symbol' && isSymbolSelected(node.name)) selectedCount++;
+
+        depthMap[nodeId] = node;
+    });
+
+    // Build parent-child relationships
+    const childrenMap = {};
+    let lastStack = []; // stack of [nodeId, depth]
+
+    symbols.forEach((node, idx) => {
+        if (!node.visible && !q) return;
+        if (q && !matchesSearch(node, q)) return;
+
+        const nodeId = 'node_' + idx;
+        const depth = node.depth;
+
+        // Pop stack until we find a parent at depth-1
+        while (lastStack.length > 0 && lastStack[lastStack.length - 1][1] >= depth) {
+            lastStack.pop();
         }
 
-        function renderCategories() {
-            const accordion = document.getElementById('categoryAccordion');
-            const q = document.getElementById('pkgSearch').value.toLowerCase();
-
-            let totalShown = 0;
-            let totalSelected = 0;
-
-            let html = '';
-            let itemId = 0;
-
-            Object.values(categories).forEach(cat => {
-                const catPackages = q === ''
-                    ? cat.packages
-                    : cat.packages.filter(p => p.name.toLowerCase().includes(q));
-
-                if (catPackages.length === 0) return;
-
-                const catSelected = catPackages.filter(p => selectedPackages.has(p.name)).length;
-                totalShown += catPackages.length;
-                totalSelected += catSelected;
-
-                const collapseId = 'collapse_' + itemId++;
-                const isOpen = itemId === 1; // open first category by default
-
-                html += `
-                <div class="accordion-item">
-                    <h2 class="accordion-header" id="heading_${collapseId}">
-                        <button class="accordion-button ${isOpen ? '' : 'collapsed'}" type="button" data-bs-toggle="collapse" data-bs-target="#${collapseId}" aria-expanded="${isOpen}" aria-controls="${collapseId}">
-                            <i class="fas fa-folder me-2"></i>${escapeHtml(cat.name)}
-                            <span class="cat-count">${catSelected}/${catPackages.length}</span>
-                        </button>
-                    </h2>
-                    <div id="${collapseId}" class="accordion-collapse collapse ${isOpen ? 'show' : ''}" aria-labelledby="heading_${collapseId}" data-bs-parent="#categoryAccordion">
-                        <div class="accordion-body">
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <small class="text-muted">${catPackages.length} package(s)</span>
-                                <button class="btn btn-outline-primary btn-sm btn-select-all" onclick="toggleCategory('${escapeAttr(cat.name)}', ${catSelected === catPackages.length})">
-                                    ${catSelected === catPackages.length ? 'Deselect All' : 'Select All'}
-                                </button>
-                            </div>
-                            <div class="pkg-list">
-                                ${catPackages.map(p => {
-                                    const isSel = selectedPackages.has(p.name);
-                                    return `
-                                    <div class="pkg-item ${isSel ? 'selected' : ''}" onclick="togglePackage('${escapeAttr(p.name)}', event)">
-                                        <input type="checkbox" class="pkg-checkbox" ${isSel ? 'checked' : ''} onclick="event.stopPropagation(); togglePackage('${escapeAttr(p.name)}', event)">
-                                        <span class="pkg-name"><span>${escapeHtml(p.name)}</span></span>
-                                        <span class="pkg-badge">${escapeHtml(p.category)}</span>
-                                        <i class="fas ${isSel ? 'fa-check-circle text-primary' : 'fa-circle text-muted'}"></i>
-                                    </div>`;
-                                }).join('')}
-                            </div>
-                        </div>
-                    </div>
-                </div>`;
-            });
-
-            accordion.innerHTML = html || '<div class="empty-state">No packages match your search.</div>';
-
-            const selectedCount = selectedPackages.size;
-            document.getElementById('pkgStats').textContent =
-                `${totalShown} package(s) shown (${selectedCount} selected across categories)`;
+        if (lastStack.length > 0) {
+            const parentId = lastStack[lastStack.length - 1][0];
+            if (!childrenMap[parentId]) childrenMap[parentId] = [];
+            childrenMap[parentId].push(nodeId);
+        } else {
+            rootNodes.push(nodeId);
         }
 
-        function filterPackages() {
-            renderCategories();
-        }
+        lastStack.push([nodeId, depth]);
+    });
 
-        function togglePackage(name, event) {
-            if (event) event.stopPropagation();
-            if (selectedPackages.has(name)) {
-                selectedPackages.delete(name);
-            } else {
-                selectedPackages.add(name);
+    // Render
+    let html = '';
+    rootNodes.forEach(nodeId => {
+        html += renderNode(nodeId, childrenMap, 0);
+    });
+
+    elTree.innerHTML = html || '<div class="empty-state">No symbols match your search.</div>';
+    elStats.textContent = `${visibleCount} symbol(s) visible (${selectedCount} selected)`;
+}
+
+function renderNode(nodeId, childrenMap, renderDepth) {
+    const node = symbols.find(s => s._id === nodeId);
+    if (!node) return '';
+
+    const isExpanded = treeExpanded[nodeId] === true; // default collapsed (CLI-like)
+    const hasChildren = childrenMap[nodeId] && childrenMap[nodeId].length > 0;
+    const isSel = isSymbolSelected(node.name);
+    const isDisabled = !node.visible;
+
+    // Depth-based indentation (CLI-like tree)
+    const indent = renderDepth > 0
+        ? `<span class="depth-indent" style="width:${renderDepth * 1.15}rem;"></span>`
+        : '';
+
+    let html = '';
+
+    if (node.type === 'menu') {
+        const toggleIcon = isExpanded ? 'fas fa-chevron-down' : 'fas fa-chevron-right';
+        html += `
+        <div class="kconfig-menu">
+            <div class="kconfig-menu-header ${isDisabled ? 'kconfig-disabled' : ''}" onclick="toggleMenu('${escapeAttr(nodeId)}')" role="button" tabindex="0">
+                ${indent}<i class="${toggleIcon} me-2"></i>
+                <i class="fas fa-folder me-2"></i>
+                <span class="kconfig-menu-name">${escapeHtml(node.name)}</span>
+            </div>
+            <div class="kconfig-menu-body ${isExpanded ? '' : 'd-none'}" id="body_${escapeAttr(nodeId)}">
+        `;
+        (childrenMap[nodeId] || []).forEach(childId => {
+            html += renderNode(childId, childrenMap, renderDepth + 1);
+        });
+        html += `</div></div>`;
+    } else if (node.type === 'comment') {
+        html += `
+        <div class="kconfig-comment mb-1">
+            ${indent}<i class="fas fa-comment me-2 text-muted"></i>
+            <span class="text-muted">${escapeHtml(node.text)}</span>
+        </div>`;
+    } else if (node.type === 'symbol') {
+        const inputHtml = renderSymbolInput(node);
+        const checkIcon = isSel ? 'fas fa-check-circle text-primary' : 'far fa-circle text-muted';
+        html += `
+        <div class="kconfig-symbol-item ${isSel ? 'kconfig-selected' : ''} ${isDisabled ? 'kconfig-disabled' : ''}"
+             onclick="toggleSymbol('${escapeAttr(node.name)}', event)"
+             title="${escapeHtml(node.help || '')}">
+            ${indent}<div class="d-flex align-items-start gap-2">
+                <div class="kconfig-checkbox-wrapper">
+                    ${inputHtml}
+                </div>
+                <div class="kconfig-symbol-name flex-grow-1">
+                    <strong>${escapeHtml(node.name)}</strong>
+                    ${node.prompt ? `<span class="kconfig-prompt"> — ${escapeHtml(node.prompt)}</span>` : ''}
+                </div>
+                <i class="${checkIcon} kconfig-check-icon"></i>
+            </div>
+        </div>`;
+    } else if (node.type === 'choice') {
+        html += `
+        <div class="kconfig-choice">
+            <div class="kconfig-menu-header" onclick="toggleMenu('${escapeAttr(nodeId)}')" role="button" tabindex="0">
+                ${indent}<i class="${isExpanded ? 'fas fa-chevron-down' : 'fas fa-chevron-right'} me-2"></i>
+                <i class="fas fa-radio me-2"></i>
+                <span>${escapeHtml(node.name || 'Choice')}</span>
+            </div>
+            <div class="kconfig-menu-body ${isExpanded ? '' : 'd-none'}" id="body_${escapeAttr(nodeId)}">
+        `;
+        (childrenMap[nodeId] || []).forEach(childId => {
+            html += renderNode(childId, childrenMap, renderDepth + 1);
+        });
+        html += `</div></div>`;
+    }
+
+    return html;
+}
+
+function renderSymbolInput(node) {
+    if (node.sym_type === 'bool') {
+        const checked = isSymbolSelected(node.name) ? 'checked' : '';
+        const disabled = !node.visible ? 'disabled' : '';
+        return `<input type="checkbox" class="kconfig-checkbox" ${checked} ${disabled} onclick="event.stopPropagation(); toggleSymbol('${escapeAttr(node.name)}', event)">`;
+    } else if (node.sym_type === 'string' || node.sym_type === 'int' || node.sym_type === 'hex') {
+        const val = selectedValues[node.name] || '';
+        const disabled = !node.visible ? 'disabled' : '';
+        return `<input type="text" class="kconfig-text-input form-control form-control-sm" value="${escapeAttr(val)}" ${disabled} onchange="setSymbolValue('${escapeAttr(node.name)}', this.value)">`;
+    }
+    return `<input type="checkbox" disabled>`;
+}
+
+function matchesSearch(node, q) {
+    if (!q) return true;
+    const text = (node.name || '') + ' ' + (node.prompt || '') + ' ' + (node.help || '') + ' ' + (node.text || '');
+    return text.toLowerCase().includes(q);
+}
+
+function filterTree() {
+    renderTree();
+}
+
+function toggleMenu(nodeId) {
+    treeExpanded[nodeId] = !treeExpanded[nodeId];
+    renderTree();
+}
+
+function expandAll() {
+    symbols.forEach(s => { if (s._id) treeExpanded[s._id] = true; });
+    renderTree();
+}
+
+function collapseAll() {
+    symbols.forEach(s => { if (s._id) treeExpanded[s._id] = false; });
+    renderTree();
+}
+
+// --- Symbol selection ---
+function isSymbolSelected(name) {
+    const val = selectedValues[name];
+    if (val === undefined || val === null) return false;
+    return val === 'y' || val === true || val === 1;
+}
+
+function getSymbolValue(name) {
+    return selectedValues[name] || 'n';
+}
+
+function setSymbolValue(name, value) {
+    selectedValues[name] = value;
+    persistDraft();
+    renderTree();
+}
+
+function toggleSymbol(name, event) {
+    if (event) event.stopPropagation();
+    const node = symbolMap[name];
+    if (!node || !node.visible) return;
+
+    const current = getSymbolValue(name);
+    if (node.sym_type === 'bool') {
+        const newVal = current === 'y' ? 'n' : 'y';
+        selectedValues[name] = newVal;
+
+        // Handle select chains
+        if (newVal === 'y') {
+            applySelects(node);
+        }
+    } else {
+        // For string/int/hex, cycle or prompt
+        selectedValues[name] = current === 'y' ? 'n' : 'y';
+    }
+
+    persistDraft();
+    renderTree();
+    showHelp(name);
+}
+
+function applySelects(node) {
+    (node.select || []).forEach(selName => {
+        if (symbolMap[selName] && symbolMap[selName].visible) {
+            selectedValues[selName] = 'y';
+            applySelects(symbolMap[selName]);
+        }
+    });
+}
+
+function showHelp(name) {
+    selectedSymbolName = name;
+    const node = symbolMap[name];
+    if (!node) {
+        elHelp.innerHTML = '<p class="text-muted">Select a symbol to view its help text.</p>';
+        elHelpContent.innerHTML = '';
+        return;
+    }
+
+    elHelp.innerHTML = `
+        <div class="kconfig-symbol-help">
+            <strong>${escapeHtml(node.name)}</strong>
+            ${node.prompt ? `<span class="kconfig-prompt-text"> — ${escapeHtml(node.prompt)}</span>` : ''}
+        </div>
+    `;
+
+    if (node.help) {
+        elHelpContent.innerHTML = `<div class="kconfig-help-text">${escapeHtml(node.help).replace(/\n/g, '<br>')}</div>`;
+    } else {
+        elHelpContent.innerHTML = '<p class="text-muted">No help available.</p>';
+    }
+}
+
+// --- Config save/load ---
+async function saveConfig() {
+    const repoUrl = draftAtLoad?.repo_url || '';
+    const branch = draftAtLoad?.branch || '';
+    const target = elTarget.value || '';
+    const selections = { ...selectedValues };
+
+    if (!repoUrl || !branch) {
+        alert('Please select a repository and branch first.');
+        return;
+    }
+
+    try {
+        setStatus('Saving configuration...');
+        const res = await fetch('/api/kconfig/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ repo_url: repoUrl, branch: branch, target: target, selections: selections }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to save config');
+
+        // Also persist to draft
+        window.mergeBuildDraft({ kconfig: selections });
+        window.mergeBuildDraft({ target: target, subtarget: currentSubtarget });
+
+        setStatus(`Saved ${Object.keys(selections).length} selections`);
+        alert(`Configuration saved to ${data.config_path}`);
+    } catch (err) {
+        console.error('Failed to save config:', err);
+        setStatus('Save failed');
+        alert('ERROR: ' + err.message);
+    }
+}
+
+async function loadConfig() {
+    const repoUrl = draftAtLoad?.repo_url || '';
+    const branch = draftAtLoad?.branch || '';
+    const target = elTarget.value || '';
+
+    if (!repoUrl || !branch) {
+        alert('Please select a repository and branch first.');
+        return;
+    }
+
+    try {
+        setStatus('Loading configuration...');
+        const params = new URLSearchParams({ repo_url: repoUrl, branch: branch });
+        if (target) params.set('target', target);
+
+        const res = await fetch(`/api/kconfig/config?${params}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load config');
+
+        const config = data.config || {};
+        Object.keys(config).forEach(name => {
+            if (symbolMap[name]) {
+                selectedValues[name] = config[name];
             }
-            persistPackageSelection();
-            renderCategories();
-        }
+        });
 
-        function toggleCategory(catName, currentlyAllSelected) {
-            const cat = categories[catName];
-            if (!cat) return;
-            if (currentlyAllSelected) {
-                cat.packages.forEach(p => selectedPackages.delete(p.name));
-            } else {
-                cat.packages.forEach(p => selectedPackages.add(p.name));
-            }
-            persistPackageSelection();
-            renderCategories();
-        }
+        renderTree();
+        setStatus(`Loaded ${Object.keys(config).length} config values`);
+    } catch (err) {
+        console.error('Failed to load config:', err);
+        setStatus('Load failed');
+    }
+}
 
-        function clearSelection() {
-            selectedPackages.clear();
-            persistPackageSelection();
-            renderCategories();
-        }
+function persistDraft() {
+    window.mergeBuildDraft({ kconfig: selectedValues });
+    window.mergeBuildDraft({ target: currentTarget, subtarget: currentSubtarget });
+}
 
-        function persistPackageSelection() {
-            window.mergeBuildDraft({ packages: Array.from(selectedPackages) });
-        }
+// --- Navigation ---
+async function refreshTargets() {
+    setStatus('Refreshing...');
+    await loadTargets();
+    await loadSymbols();
+}
 
-        async function saveSelection() {
-            if (selectedPackages.size === 0) {
-                alert('No packages selected.');
-                return;
-            }
-            persistPackageSelection();
-            try {
-                const res = await fetch('/api/options', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ category: 'packages', value: Array.from(selectedPackages).join(', ') })
-                });
-                if (res.ok) {
-                    alert(`Saved ${selectedPackages.size} package(s) to config.`);
-                } else {
-                    alert('Failed to save selection.');
-                }
-            } catch (err) {
-                alert('ERROR: ' + err.message);
-            }
-        }
+function goToBuilder() {
+    persistDraft();
+    window.location.href = '/';
+}
 
-        async function refreshTargets() {
-            await loadTargets();
-            await loadPackages();
-        }
+// --- Utilities ---
+function escapeHtml(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
-        function goToBuilder() {
-            persistPackageSelection();
-            window.location.href = '/';
-        }
+function escapeAttr(s) {
+    return String(s ?? '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+}
 
-        function escapeHtml(s) {
-            return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        }
-
-        function escapeAttr(s) {
-            return String(s ?? '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-        }
-
-        init();
+// Start
+init();
