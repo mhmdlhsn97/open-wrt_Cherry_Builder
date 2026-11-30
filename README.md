@@ -22,7 +22,7 @@ A web interface for building custom OpenWrt firmware images.
 ## Installation
 
 ```bash
-cd /home/mhmd/open-wrt_Cherry_Builder
+cd /path/to/open-wrt_Cherry_Builder
 pip install -r requirements.txt
 python app.py
 ```
@@ -195,14 +195,14 @@ prepared ``repos_final`` source tree, lets you expand/collapse menus, toggle boo
 symbols, choose within choice blocks, and save a ``.config`` file.
 
 ```bash
-# Browse all targets/packages
-python app.py menuconfig /home/mhmd/open-wrt_Cherry_Builder/repos_final/openwrt_<hash>
+# Browse all targets/packages (run from the repository root)
+python app.py menuconfig repos_final/openwrt_<hash>
 
 # Limit to a specific target
-python app.py menuconfig /home/mhmd/open-wrt_Cherry_Builder/repos_final/openwrt_<hash> --target ar71xx
+python app.py menuconfig repos_final/openwrt_<hash> --target ar71xx
 
 # Load/save a specific .config file
-python app.py menuconfig /home/mhmd/open-wrt_Cherry_Builder/repos_final/openwrt_<hash> --config my.config
+python app.py menuconfig repos_final/openwrt_<hash> --config my.config
 ```
 
 Keys: UP/DOWN navigate, ENTER expand a menu/choice, LEFT collapse, SPACE toggle a bool

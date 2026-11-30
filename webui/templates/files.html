@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Server files - OpenWrt Builder{% endblock %}
+{% block head %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/files.css') }}">
+{% endblock %}
 {% block nav_right %}
     <a href="/" class="btn btn-sm btn-outline-light"><i class="fas fa-arrow-left me-1"></i>Back to builder</a>
 {% endblock %}
@@ -28,42 +31,67 @@
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-header d-flex justify-content-between align-items-center">
                         <strong><i class="fas fa-download me-2 text-success"></i>Firmware artifacts</strong>
-                        <span class="badge text-bg-secondary">{{ downloads|length }}</span>
+                        <div class="d-flex gap-1">
+                            <span class="badge text-bg-secondary">{{ total_download_files }} files</span>
+                            <span class="badge text-bg-secondary">{{ downloads|length }} folders</span>
+                        </div>
                     </div>
                     <div class="card-body">
-                        <p class="small text-muted">Images copied to <code>builds/&lt;session&gt;/</code>.</p>
+                        <p class="small text-muted mb-2">
+                            One folder per <code>builds/&lt;session&gt;/</code>; expand it to see the files.
+                        </p>
                         {% if downloads %}
-                        <div class="table-responsive" style="max-height: 430px; overflow-y: auto;">
-                            <table class="table table-sm table-hover align-middle mb-0">
-                                <thead>
-                                    <tr>
-                                        <th>File</th>
-                                        <th class="text-end">Size</th>
-                                        <th class="text-nowrap">Modified</th>
-                                        <th></th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                {% for item in downloads %}
-                                    <tr>
-                                        <td class="text-break">
-                                            <i class="{{ item.icon }} me-1 text-muted"></i>
-                                            <span class="fw-semibold">{{ item.name }}</span>
-                                            <div class="small text-muted">session <code>{{ item.session }}</code></div>
-                                        </td>
-                                        <td class="text-end text-nowrap">{{ item.size_h }}</td>
-                                        <td class="text-nowrap small text-muted">{{ item.mtime }}</td>
-                                        <td class="text-end">
-                                            <a class="btn btn-sm btn-outline-primary" href="{{ item.url }}"
-                                               download title="Download {{ item.name }}">
-                                                <i class="fas fa-download"></i>
-                                                <span class="d-none d-xl-inline ms-1">Download</span>
-                                            </a>
-                                        </td>
-                                    </tr>
-                                {% endfor %}
-                                </tbody>
-                            </table>
+                        <div class="artifact-folders">
+                            {% for group in downloads %}
+                            <details class="artifact-folder">
+                                <summary>
+                                    <i class="fas fa-chevron-right artifact-chevron"></i>
+                                    <i class="fas fa-folder text-warning"></i>
+                                    <code class="artifact-folder-name">{{ group.label }}</code>
+                                    <span class="badge text-bg-secondary">{{ group.count }} file{{ '' if group.count == 1 else 's' }}</span>
+                                    <span class="small text-muted">{{ group.size_h }}</span>
+                                    <span class="small text-muted d-none d-lg-inline">{{ group.mtime }}</span>
+                                    {% if group.zip_url %}
+                                    <a class="btn btn-sm btn-outline-primary ms-auto" href="{{ group.zip_url }}"
+                                       title="Download this folder as a .zip"
+                                       onclick="event.preventDefault(); event.stopPropagation(); window.location.href=this.href;">
+                                        <i class="fas fa-file-zipper me-1"></i>Folder .zip
+                                    </a>
+                                    {% endif %}
+                                </summary>
+                                <div class="table-responsive">
+                                    <table class="table table-sm table-hover align-middle mb-0">
+                                        <thead>
+                                            <tr>
+                                                <th>File</th>
+                                                <th class="text-end">Size</th>
+                                                <th class="text-nowrap">Modified</th>
+                                                <th></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                        {% for item in group.files %}
+                                            <tr>
+                                                <td class="text-break">
+                                                    <i class="{{ item.icon }} me-1 text-muted"></i>
+                                                    <span class="fw-semibold">{{ item.name }}</span>
+                                                </td>
+                                                <td class="text-end text-nowrap">{{ item.size_h }}</td>
+                                                <td class="text-nowrap small text-muted">{{ item.mtime }}</td>
+                                                <td class="text-end">
+                                                    <a class="btn btn-sm btn-outline-primary" href="{{ item.url }}"
+                                                       download title="Download {{ item.name }}">
+                                                        <i class="fas fa-download"></i>
+                                                        <span class="d-none d-xl-inline ms-1">Download</span>
+                                                    </a>
+                                                </td>
+                                            </tr>
+                                        {% endfor %}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </details>
+                            {% endfor %}
                         </div>
                         {% else %}<p class="text-muted small mb-0">No downloadable files yet.</p>{% endif %}
                     </div>

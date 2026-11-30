@@ -331,6 +331,7 @@ class KconfigEngine:
         self.warnings: List[str] = []
         self._tree_cache = {}
         self._stats_cache = None
+        self._gzip_cache = {}
 
         OpenWrtKconfig.extensions = {}
         _DEP_CYCLES.clear()
@@ -430,6 +431,7 @@ class KconfigEngine:
         if applied:
             self._tree_cache.clear()
             self._stats_cache = None
+            self._gzip_cache.clear()
         return applied
 
     def save(self) -> Path:
@@ -438,6 +440,7 @@ class KconfigEngine:
         self.kconf.write_config(str(self.config_path), header=self.config_header)
         self._tree_cache.clear()
         self._stats_cache = None
+        self._gzip_cache.clear()
         return self.config_path
 
 

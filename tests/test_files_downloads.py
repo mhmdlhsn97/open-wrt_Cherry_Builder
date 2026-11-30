@@ -51,6 +51,43 @@ class FilesPageTests(unittest.TestCase):
         self.assertIn('/files/raw/loose.txt', html)
         self.assertIn('/files/config/openwrt_1234abcd', html)
 
+    def test_artifacts_are_grouped_into_collapsed_folders(self):
+        response = self.client.get('/files')
+        try:
+            html = response.get_data(as_text=True)
+        finally:
+            response.close()
+        self.assertEqual(html.count('<details class="artifact-folder">'), 2)
+        self.assertNotIn('<details class="artifact-folder" open', html)
+        self.assertIn(f'builds/{self.session}/', html)
+        self.assertIn('builds/ (loose files)', html)
+        self.assertIn(f'/files/download-session/{self.session}.zip', html)
+
+    def test_per_session_zip_contains_only_that_folder(self):
+        response = self.client.get(f'/files/download-session/{self.session}.zip')
+        try:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, 'application/zip')
+            self.assertIn(f'openwrt-{self.session}.zip', response.headers.get('Content-Disposition', ''))
+            with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+                names = archive.namelist()
+        finally:
+            response.close()
+        self.assertEqual(names, ['firmware.bin'])
+
+    def test_per_session_zip_rejects_bad_requests(self):
+        for url in (
+            '/files/download-session/zzzzzzzz.zip',
+            '/files/download-session/deadbeef.zip',
+            '/files/download-session/..%2f..%2fetc.zip',
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                try:
+                    self.assertEqual(response.status_code, 404)
+                finally:
+                    response.close()
+
     def test_artifact_download(self):
         response = self.client.get(f'/files/download/{self.session}/firmware.bin')
         try:

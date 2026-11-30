@@ -23,6 +23,7 @@ import struct
 import termios
 import tempfile
 import zipfile
+import gzip
 from collections import deque
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -2407,6 +2408,38 @@ def _get_kconfig_engine_for(repo_url, branch):
         return None
 
 
+def _kconfig_json_response(payload, engine=None, cache_key=None):
+    """JSON response for read-only Kconfig endpoints, gzipped when accepted.
+
+    The compressed body is cached on the engine instance (``_gzip_cache``) and
+    cleared by ``set_values``/``save``, so it can never serve stale values.
+    """
+    body = json.dumps(payload, separators=(',', ':')).encode('utf-8')
+    accepts_gzip = 'gzip' in request.headers.get('Accept-Encoding', '').lower()
+    if accepts_gzip and len(body) > 1024:
+        cache = None
+        if engine is not None and cache_key is not None:
+            cache = getattr(engine, '_gzip_cache', None)
+            if cache is None:
+                cache = {}
+                engine._gzip_cache = cache
+        if cache is not None and cache_key in cache:
+            compressed = cache[cache_key]
+        else:
+            compressed = gzip.compress(body, 6)
+            if cache is not None:
+                if len(cache) >= 16:
+                    cache.clear()
+                cache[cache_key] = compressed
+        response = app.response_class(compressed, mimetype='application/json')
+        response.headers['Content-Encoding'] = 'gzip'
+        response.headers['Vary'] = 'Accept-Encoding'
+        return response
+    response = app.response_class(body, mimetype='application/json')
+    response.headers['Vary'] = 'Accept-Encoding'
+    return response
+
+
 @app.route('/api/kconfig/tree', methods=['GET'])
 def kconfig_tree():
     """Real Kconfig menu tree (KconfigLib) for the web editor."""
@@ -2429,14 +2462,15 @@ def kconfig_tree():
             tree = engine.tree(mode=mode, query=query)
             stats = engine.stats()
 
-        return jsonify({
+        payload = {
             'repo_url': repo_url,
             'branch': branch,
             'engine': 'kconfiglib',
             'mode': tree['mode'],
             'nodes': tree['nodes'],
             'stats': {**stats, 'tree': tree['stats']},
-        })
+        }
+        return _kconfig_json_response(payload, engine, ('tree', tree['mode'], query))
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -2542,13 +2576,14 @@ def kconfig_symbols():
                         'visible': entry['visible'],
                         'children': entry['children'],
                     })
-            return jsonify({
+            payload = {
                 'symbols': nodes,
                 'target': target,
                 'total': len(nodes),
                 'engine': 'kconfiglib',
                 'stats': {**stats, 'tree': data['stats']},
-            })
+            }
+            return _kconfig_json_response(payload, engine, ('symbols', target or ''))
 
         repo_entry, error, status = get_requested_repos_final()
         if error:
@@ -2627,12 +2662,13 @@ def kconfig_config():
             with _kconfig_engine_lock:
                 values = engine.values()
                 stats = engine.stats()
-            return jsonify({
+            payload = {
                 'config': values,
                 'config_path': str(engine.config_path),
                 'engine': 'kconfiglib',
                 'stats': stats,
-            })
+            }
+            return _kconfig_json_response(payload, engine, ('config',))
 
         repo_entry, error, status = get_requested_repos_final()
         if error:
@@ -3457,32 +3493,62 @@ def list_files():
 
     downloads = []
     if DOWNLOADS_DIR.exists():
+        session_files = {}
+        loose_files = []
         for entry in _iter_dir(DOWNLOADS_DIR):
             if entry.is_dir():
                 if not _ARTIFACT_SESSION_RE.fullmatch(entry.name):
                     continue
+                files = []
                 for artifact in _iter_dir(entry):
                     if not artifact.is_file():
                         continue
                     item = _file_entry(artifact, f'/files/download/{entry.name}/{artifact.name}')
-                    item['session'] = entry.name
                     item['icon'] = _artifact_icon(artifact.name)
-                    downloads.append(item)
+                    files.append(item)
+                if files:
+                    session_files[entry.name] = files
             elif entry.is_file():
                 item = _file_entry(entry, f'/files/raw/{entry.name}')
-                item['session'] = 'builds/'
                 item['icon'] = _artifact_icon(entry.name)
-                downloads.append(item)
+                loose_files.append(item)
 
+        downloads = [
+            _download_group(name, f'builds/{name}/', files,
+                            f'/files/download-session/{name}.zip')
+            for name, files in session_files.items()
+        ]
+        if loose_files:
+            downloads.append(_download_group('loose', 'builds/ (loose files)', loose_files))
+        downloads.sort(key=lambda group: group['mtime'] or '', reverse=True)
+
+    total_files = sum(group['count'] for group in downloads)
+    total_size = sum(group['size'] for group in downloads)
     return render_template(
         'files.html',
         repos=repos,
         workspaces=workspaces,
         prepared=prepared,
         downloads=downloads,
-        total_download_bytes=_human_size(sum(item['size'] for item in downloads)),
+        total_download_files=total_files,
+        total_download_bytes=_human_size(total_size),
         active_page='files',
     )
+
+
+def _download_group(session, label, files, zip_url=None):
+    """Group artifact files from one builds/<session>/ folder for the UI."""
+    total = sum(item['size'] for item in files)
+    return {
+        'session': session,
+        'label': label,
+        'count': len(files),
+        'size': total,
+        'size_h': _human_size(total),
+        'mtime': max((item['mtime'] for item in files), default='-'),
+        'zip_url': zip_url,
+        'files': files,
+    }
 
 
 def _human_size(num):
@@ -3591,6 +3657,43 @@ def files_config(name):
     return send_file(candidate, as_attachment=True, download_name=f'{name}.config', conditional=True)
 
 
+def _zip_buffer(entries):
+    """Build a zip archive in memory; entries are (path, arcname) tuples."""
+    buffer = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path, arcname in entries:
+            archive.write(path, arcname=arcname)
+    buffer.seek(0)
+    return buffer
+
+
+@app.route('/files/download-session/<session>.zip')
+def files_download_session_zip(session):
+    """Download one builds/<session>/ folder as a zip (files at archive root)."""
+    if not _ARTIFACT_SESSION_RE.fullmatch(session or ''):
+        return jsonify({'error': 'Session not found'}), 404
+    try:
+        root = DOWNLOADS_DIR.resolve()
+        folder = (root / session).resolve()
+        folder.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return jsonify({'error': 'Session not found'}), 404
+    if not folder.is_dir():
+        return jsonify({'error': 'Session not found'}), 404
+    files = [item for item in _iter_dir(folder) if item.is_file()]
+    if not files:
+        return jsonify({'error': 'No artifacts in this session'}), 404
+    buffer = _zip_buffer([(item, item.name) for item in files])
+    return send_file(
+        buffer,
+        mimetype='application/zip',
+        as_attachment=True,
+        download_name=f'openwrt-{session}.zip',
+        max_age=0,
+        conditional=False,
+    )
+
+
 @app.route('/files/download-all')
 def files_download_all():
     """Bundle every stored firmware artifact into a single zip download."""
@@ -3603,11 +3706,9 @@ def files_download_all():
     if not artifacts:
         return jsonify({'error': 'No artifacts available'}), 404
 
-    buffer = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
-    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for artifact in artifacts:
-            archive.write(artifact, arcname=f'{artifact.parent.name}/{artifact.name}')
-    buffer.seek(0)
+    buffer = _zip_buffer(
+        [(artifact, f'{artifact.parent.name}/{artifact.name}') for artifact in artifacts]
+    )
     return send_file(
         buffer,
         mimetype='application/zip',
