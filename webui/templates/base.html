@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-bs-theme="light">
+<html lang="en" data-bs-theme="light" data-owb-theme="system">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,19 +9,22 @@
         (function () {
             try {
                 var key = 'owb-theme';
+                var themes = { system: 1, light: 1, dark: 1, sepia: 1, midnight: 1 };
                 var legacyKeys = ['owb_term_theme', 'openwrt-builder-menuconfig-theme'];
                 var value = localStorage.getItem(key);
-                if (value !== 'dark' && value !== 'light') {
+                if (!themes[value]) {
+                    value = null;
                     for (var i = 0; i < legacyKeys.length; i += 1) {
                         var legacy = localStorage.getItem(legacyKeys[i]);
                         if (legacy === 'dark' || legacy === 'light') { value = legacy; break; }
                     }
                 }
-                if (value !== 'dark' && value !== 'light') {
-                    value = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-                        ? 'dark' : 'light';
-                }
-                document.documentElement.setAttribute('data-bs-theme', value);
+                if (!themes[value]) value = 'system';
+                var dark = value === 'dark' || value === 'midnight' ||
+                    (value === 'system' && window.matchMedia &&
+                     window.matchMedia('(prefers-color-scheme: dark)').matches);
+                document.documentElement.setAttribute('data-owb-theme', value);
+                document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
             } catch (error) { /* keep the default */ }
         })();
     </script>
@@ -51,10 +54,31 @@
                 </div>
                 <div class="d-flex flex-column flex-lg-row align-items-lg-center gap-2 mt-2 mt-lg-0">
                     {% block nav_right %}{% endblock %}
-                    <button class="btn btn-sm btn-outline-light theme-toggle" type="button" id="themeToggle"
-                            data-theme-toggle onclick="owbTheme.toggle()" aria-label="Toggle dark mode" aria-pressed="false">
-                        <i class="fas fa-moon me-1"></i><span class="theme-label">Dark</span>
-                    </button>
+                    {% set themes = [
+                        ('system', 'System', 'fa-circle-half-stroke'),
+                        ('light', 'Light', 'fa-sun'),
+                        ('dark', 'Dark', 'fa-moon'),
+                        ('sepia', 'Sepia', 'fa-leaf'),
+                        ('midnight', 'Midnight', 'fa-star'),
+                    ] %}
+                    <div class="dropdown">
+                        <button class="btn btn-sm btn-outline-light theme-picker" type="button" id="themeToggle"
+                                data-bs-toggle="dropdown" aria-expanded="false" aria-label="Choose colour theme">
+                            <i class="fas fa-circle-half-stroke me-1 theme-icon"></i><span class="theme-label">System</span>
+                        </button>
+                        <ul class="dropdown-menu dropdown-menu-end theme-menu" id="themeMenu">
+                            <li><h6 class="dropdown-header">Colour theme</h6></li>
+                            {% for value, label, icon in themes %}
+                            <li>
+                                <button class="dropdown-item" type="button" role="menuitemradio" aria-checked="false"
+                                        data-theme-option="{{ value }}" onclick="owbTheme.set('{{ value }}')">
+                                    <i class="fas {{ icon }}"></i><span>{{ label }}</span>
+                                    <i class="fas fa-check theme-check invisible"></i>
+                                </button>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                    </div>
                 </div>
             </div>
         </div>

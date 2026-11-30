@@ -292,8 +292,8 @@ const socket = io();
         function updateStatusBadge(status) {
             const badge = document.getElementById('statusBadge');
             const color = getStatusColor(status);
-            badge.className = `status-badge rounded bg-${color}`;
-            badge.innerHTML = `<i class="fas fa-circle text-white me-1"></i>${status.toUpperCase()}`;
+            badge.className = `status-badge rounded text-bg-${color}`;
+            badge.innerHTML = `<i class="fas fa-circle me-1"></i>${status.toUpperCase()}`;
             if (typeof noteBuildStatus === 'function') noteBuildStatus(status);
         }
 

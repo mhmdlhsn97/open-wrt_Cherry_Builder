@@ -13,7 +13,7 @@ A web interface for building custom OpenWrt firmware images.
 - **Real-time build streaming** — Build OpenWrt images with `make -j<N>` and stream build output live via WebSocket.
 - **Artifact download** — Download built firmware images from the UI.
 - **Server files page** — Lists cached repos, prepared sources and every stored artifact with size/date, per-file download links, prepared `.config` downloads, and a “download all as .zip” bundle.
-- **Unified light/dark theme** — One navbar and one theme switch on every page (`owb-theme`, honours `prefers-color-scheme`).
+- **Themes** — Five selectable palettes in the navbar picker: **System** (follows `prefers-color-scheme`), **Light**, **Dark**, **Sepia** and **Midnight**, stored in `owb-theme` and applied before first paint.
 - **Cache management** — Clear build caches, clear the prepared `repos_final` tree, or start a fresh build from scratch (build history is never touched by these actions).
 - **Build history** — Track past builds with status, config, logs, and artifacts.
 - **Firmware blobs** — Stage `.bin`/`.fw`/`.image` firmware files into `files/lib/firmware/` in the prepared source.
@@ -148,6 +148,18 @@ The builder is organised as six steps; each card shows a status badge that refle
 6. **Build** — Choose parallel jobs and debug verbosity, then **Start build**. The app copies the prepared source into a build workspace, configures it, runs `make -jN`, and collects the images. A download button appears when the build completes.
 
 Progress for the long-running prepare and feeds steps is streamed with Socket.IO, and the step badges are derived from real server state (`/api/workflow_state`), not only from the browser draft. Form values are still stored in session storage for the current tab.
+
+## Themes
+
+The navbar picker offers **System**, **Light**, **Dark**, **Sepia** and **Midnight**.
+
+- The choice is stored in `localStorage` under `owb-theme` and applied by an inline
+  script before the first paint, so there is no flash on reload.
+- **System** follows the OS `prefers-color-scheme` and reacts to changes live.
+- Palettes are CSS custom properties (`--owb-*`) in `webui/static/css/theme.css`;
+  `data-bs-theme` tells Bootstrap which component mode to use.
+- Badges use Bootstrap's `text-bg-*` utilities so the foreground always contrasts
+  with the background in every palette.
 
 ## Menuconfig
 

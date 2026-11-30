@@ -207,9 +207,10 @@ body {
     border-radius: 999px;
     font-weight: 700;
     letter-spacing: 0.02em;
-    color: #fff;
 }
-.status-badge:not([class*="bg-"]) { background: #475569; }
+/* Bootstrap's text-bg-* utilities pick a readable foreground. Only fall back
+   to white when the badge has no background class at all. */
+.status-badge:not([class*="bg-"]):not([class*="text-bg-"]) { background: #475569; color: #fff; }
 .stage-bar {
     display: flex;
     flex-wrap: wrap;
@@ -304,4 +305,7 @@ body {
 [data-bs-theme="dark"] .step-state.is-warn { background: #78350f; color: #fcd34d; }
 [data-bs-theme="dark"] .step-state.is-error { background: #7f1d1d; color: #fca5a5; }
 [data-bs-theme="dark"] .active-build-banner { background: #020617; }
+/* --brand turns light in dark themes, so the white step number needs flipping. */
+[data-bs-theme="dark"] .step-index,
+[data-owb-theme="midnight"] .step-index { color: #0b1220; }
 

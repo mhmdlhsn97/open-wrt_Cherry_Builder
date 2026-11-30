@@ -97,7 +97,7 @@
 
     function applyTermTheme() {
         if (!term) return;
-        const dark = window.owbTheme ? window.owbTheme.get() === 'dark' : true;
+        const dark = window.owbTheme ? window.owbTheme.getMode() === 'dark' : true;
         term.options.theme = dark
             ? { background: '#0f172a', foreground: '#e2e8f0', cursor: '#e2e8f0' }
             : { background: '#ffffff', foreground: '#1f2937', cursor: '#1f2937' };

@@ -19,13 +19,16 @@ class UiConsistencyTests(unittest.TestCase):
         finally:
             response.close()
 
-    def test_pages_share_navbar_and_theme_toggle(self):
+    def test_pages_share_navbar_and_theme_picker(self):
         for page in PAGES:
             with self.subTest(page=page):
                 html = self._html(page)
                 self.assertIn('class="navbar navbar-expand-lg navbar-dark app-navbar', html)
                 self.assertEqual(html.count('id="themeToggle"'), 1)
-                self.assertIn('owbTheme.toggle()', html)
+                self.assertEqual(html.count('data-theme-option="'), 5, page)
+                for theme in ('system', 'light', 'dark', 'sepia', 'midnight'):
+                    self.assertIn(f'data-theme-option="{theme}"', html)
+                self.assertIn('owbTheme.set(', html)
                 self.assertIn('/static/js/theme.js', html)
                 self.assertIn('/static/css/theme.css', html)
                 self.assertIn('id="mainNav"', html)

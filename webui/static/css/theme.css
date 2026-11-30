@@ -89,6 +89,49 @@ pre { background: var(--owb-code-bg); }
 .text-muted { color: var(--owb-muted) !important; }
 hr { border-color: var(--owb-border); opacity: 1; }
 
+/* ---------- Additional palettes (ride on top of data-bs-theme) ---------- */
+[data-owb-theme="sepia"] {
+    --owb-bg: #f4ecdf;
+    --owb-surface: #fffaf1;
+    --owb-surface-alt: #efe4d2;
+    --owb-ink: #3b3226;
+    --owb-muted: #7a6a55;
+    --owb-border: #ded0ba;
+    --owb-brand: #9a5b1f;
+    --owb-brand-dark: #7a4415;
+    --owb-code-bg: #efe4d2;
+    --owb-navbar: #2f2a22;
+    --owb-navbar-link: #e8dcc7;
+}
+
+[data-owb-theme="midnight"] {
+    --owb-bg: #070b16;
+    --owb-surface: #101a30;
+    --owb-surface-alt: #0c1425;
+    --owb-ink: #dbe6ff;
+    --owb-muted: #93a4c8;
+    --owb-border: #22304f;
+    --owb-brand: #7aa2ff;
+    --owb-brand-dark: #a9c2ff;
+    --owb-code-bg: #070b16;
+    --owb-navbar: #04070f;
+    --owb-navbar-link: #b9c8e8;
+}
+
+/* ---------- Theme picker ---------- */
+.theme-menu .dropdown-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+}
+.theme-menu .dropdown-item .theme-check { margin-left: auto; }
+.theme-menu .dropdown-item.active,
+.theme-menu .dropdown-item:active {
+    background: var(--owb-surface-alt);
+    color: var(--owb-ink);
+    font-weight: 600;
+}
+
 /* Pages that still mark card headers with bg-white should follow the theme. */
 [data-bs-theme="dark"] .bg-white {
     background-color: var(--owb-surface) !important;
