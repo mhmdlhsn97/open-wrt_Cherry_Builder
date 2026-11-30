@@ -615,3 +615,13 @@ def clear_engine_cache():
     with _ENGINE_LOCK:
         _ENGINES.clear()
 
+
+def refresh_cached_signature(tree):
+    """Update the cache signature after this process wrote the .config itself."""
+    tree = Path(tree).resolve()
+    key = str(tree)
+    with _ENGINE_LOCK:
+        entry = _ENGINES.get(key)
+        if entry:
+            _ENGINES[key] = (_signature(tree), entry[1])
+

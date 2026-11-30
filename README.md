@@ -9,7 +9,7 @@ A web interface for building custom OpenWrt firmware images.
 - **Cherry-pick builds** — Optionally apply commits from a second repository on top of the main source (enabled by default).
 - **Feeds update/install** — Run `./scripts/feeds update -a` and `./scripts/feeds install -a` on the prepared source, with live output in the browser.
 - **Target/package discovery** — Discover targets, subtargets, device profiles, and packages from the prepared `repos_final` source tree.
-- **Interactive menuconfig** — Open a real PTY terminal running `make menuconfig` on the prepared source; saved `.config` selections are reused by the build.
+- **Interactive menuconfig** — Two modes: a **KconfigLib-backed web editor** (`/menuconfig/editor`) with search, help and `.config` save, and a real PTY terminal running `make menuconfig`. Saved `.config` selections are reused by the build.
 - **Real-time build streaming** — Build OpenWrt images with `make -j<N>` and stream build output live via WebSocket.
 - **Artifact download** — Download built firmware images from the UI.
 - **Server files page** — Lists cached repos, prepared sources and every stored artifact with size/date, per-file download links, prepared `.config` downloads, and a “download all as .zip” bundle.
@@ -38,6 +38,9 @@ web UI itself needs **no internet access**:
 - Font Awesome 6.4.0 (CSS + webfonts)
 - Socket.IO client 4.7.5
 - xterm.js 5.3.0 + fit addon 0.8.0 (menuconfig terminal)
+
+The Kconfig parser used by the web editor is vendored as well: Kconfiglib 14.1.0
+(ISC) lives in `third_party/kconfiglib/`, so no `pip install` is needed at runtime.
 
 There are no CDN references left in the templates or scripts. See
 `webui/static/vendor/README.md` for versions, licenses and the SHA-256 manifest.
@@ -69,6 +72,8 @@ PYTHONPATH=. venv/bin/python tests/test_ui_consistency.py
 PYTHONPATH=. venv/bin/python tests/test_files_downloads.py
 PYTHONPATH=. venv/bin/python tests/test_download_security.py
 PYTHONPATH=. venv/bin/python tests/test_kconfig_values.py
+PYTHONPATH=. venv/bin/python tests/test_kconfig_engine.py
+PYTHONPATH=. venv/bin/python tests/test_kconfig_api.py
 ```
 
 ## Accessing the web UI over the LAN
@@ -116,7 +121,9 @@ shared network: it exposes an interactive debugger.
 | `build_request.py` | Build request validation and normalization |
 | `build_state.py` | Build state machine |
 | `build_locks.py` | Repository and workspace locking |
-| `kconfig.py` | Kconfig/Config.in parser shared by web and CLI menuconfig |
+| `kconfig.py` | Simplified Kconfig parser (fallback used by the CLI menuconfig) |
+| `kconfig_engine.py` | KconfigLib-backed engine used by the web editor (real Kconfig semantics) |
+| `third_party/kconfiglib/` | Vendored Kconfiglib 14.1.0 (ISC) + compatibility notes |
 | `cli_menuconfig.py` | Curses-based terminal UI for Kconfig menuconfig (`python app.py menuconfig <path>`) |
 | `webui/templates/` | Jinja HTML page templates |
 | `webui/static/css/` | Page-specific stylesheets |
@@ -137,14 +144,31 @@ The builder is organised as six steps; each card shows a status badge that refle
 2. **Customize** *(optional)* — Enable cherry-picks, sync a second repository, pick its branch and select commits. Leave the switch off for a standard build.
 3. **Prepare source** — Merge the main source and cherry-picks into `repos_final/`. Target discovery, menuconfig and builds all use this tree. The button text changes with cherry-pick mode.
 4. **Feeds** — Run **Update & install feeds** so package definitions (LuCI, routing, …) become available. Live output is streamed into the card.
-5. **Configure** — Pick target/subtarget/profile and packages from the prepared tree, optionally open the interactive menuconfig terminal, stage firmware blobs, or upload a custom `.config`.
+5. **Configure** — Pick target/subtarget/profile and packages from the prepared tree, open the Kconfig **web editor** (`/menuconfig/editor`) or the interactive `make menuconfig` terminal, stage firmware blobs, or upload a custom `.config`.
 6. **Build** — Choose parallel jobs and debug verbosity, then **Start build**. The app copies the prepared source into a build workspace, configures it, runs `make -jN`, and collects the images. A download button appears when the build completes.
 
 Progress for the long-running prepare and feeds steps is streamed with Socket.IO, and the step badges are derived from real server state (`/api/workflow_state`), not only from the browser draft. Form values are still stored in session storage for the current tab.
 
-## Menuconfig (terminal)
+## Menuconfig
 
-`/menuconfig` opens a real terminal running `make menuconfig` inside the prepared `repos_final` tree:
+`/menuconfig` offers two ways to edit the prepared source's `.config`.
+
+### Web editor (KconfigLib)
+
+`/menuconfig/editor` renders the real Kconfig menu tree in the browser:
+
+- **Real Kconfig semantics** — powered by vendored Kconfiglib 14.1.0, so expressions, choices, ranges, `select`/`imply` and defaults behave like the C tools (`make menuconfig`).
+- **Generated package menus** — OpenWrt's `Config.in` sources `tmp/.config-package.in`, which is generated from package Makefiles by `make prepare-tmpinfo` / `make defconfig`. Run **Update & install feeds** (step 4) before editing, otherwise package symbols are missing.
+- **Search and help** — filter symbols/prompts/help, optionally include hidden symbols, click a symbol for its help, type, range, defaults and dependencies.
+- **Saving** — writes `<repos_final>/.config` (keeping `.config.old`); invisible symbols that were already in the file are preserved, like the C tool does.
+- **Transparency** — the tree response reports symbol counts, parse time and the number of tolerated `select` dependency cycles; OpenWrt's generated metadata contains a few (e.g. `PACKAGE_libcurl` ↔ `LIBCURL_LDAP`), which the C tool also ignores.
+- **Security** — parsing executes `$(shell, ...)` commands contained in the Kconfig files, exactly like `make menuconfig`. Only prepare repositories you trust.
+
+The first request parses the whole tree (≈3–5 s for OpenWrt 25.12, 36k symbols); results are cached until `Config.in`, `tmp/.config-*` or `.config` change.
+
+### Terminal
+
+`/menuconfig` also opens a real terminal running `make menuconfig` inside the prepared `repos_final` tree:
 
 - **Source detection** — The path is resolved from the build draft (`/api/menuconfig/repos_final_path`); the button stays disabled until that branch has been prepared.
 - **Full curses UI** — Arrow keys navigate, space toggles, and exiting with save writes `.config` into `repos_final`.
@@ -177,10 +201,18 @@ persisted when you press ``S``; quitting discards unsaved changes.
 
 ### Pages
 - `GET /` — Builder home page
-- `GET /menuconfig` — Menuconfig page (opens the browser terminal)
+- `GET /menuconfig` — Menuconfig page (web editor + terminal)
+- `GET /menuconfig/editor` — KconfigLib-backed web editor
 - `GET /terminal?path=...` — PTY-backed terminal running `make menuconfig`
 - `GET /db` — Database/build history page
 - `GET /files` — Repository, workspace, prepared-source and artifact listing (with downloads)
+
+### Kconfig APIs
+- `GET /api/kconfig/tree?repo_url=...&branch=...[&mode=all][&q=search]` — Real menu tree (`engine: kconfiglib`) with stats
+- `GET /api/kconfig/config?repo_url=...&branch=...` — Current `.config` values
+- `POST /api/kconfig/save` — `{repo_url, branch, selections: {SYMBOL: value}}`; writes `.config` + `.config.old`
+- `GET /api/kconfig/targets` — Targets/subtargets from `target/linux`
+- `GET /api/kconfig/symbols` — Legacy flat symbol list (now built from KconfigLib when available)
 
 ### Server files APIs
 - `GET /files/download/<session>/<filename>` — Download one artifact from `builds/<session>/`

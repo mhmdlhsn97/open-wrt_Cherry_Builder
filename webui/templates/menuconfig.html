@@ -15,9 +15,9 @@
                         <div class="text-uppercase small fw-bold text-primary mb-1">Step 5 · Configure</div>
                         <h1 class="h4 mb-2"><i class="fas fa-terminal me-2"></i>Interactive menuconfig</h1>
                         <p class="text-muted mb-0">
-                            This opens a real terminal running <code>make menuconfig</code> inside the prepared
-                            <code>repos_final</code> tree. Navigate with the arrow keys, toggle options with space,
-                            then choose <strong>Exit</strong> and confirm <strong>Yes</strong> to save.
+                            Two ways to configure the prepared source: the <strong>web editor</strong> (a
+                            KconfigLib-backed form with search and help, saved straight to <code>.config</code>)
+                            or the <strong>terminal</strong> running the real <code>make menuconfig</code>.
                         </p>
                     </div>
                     <span class="badge text-bg-light border">Optional</span>
@@ -29,8 +29,11 @@
                         <input type="text" class="form-control form-control-sm" id="txtReposFinal" readonly placeholder="No repos_final selected">
                         <div class="form-text" id="reposFinalHint">The path is detected from the build draft (repository + branch).</div>
                     </div>
-                    <div class="col-md-4 d-flex align-items-end">
-                        <button class="btn btn-primary w-100" id="btnOpenTerminal" onclick="openTerminal()">
+                    <div class="col-md-4 d-flex flex-column gap-2 justify-content-end">
+                        <a class="btn btn-primary w-100" id="btnWebEditor" href="/menuconfig/editor">
+                            <i class="fas fa-sliders me-1"></i>Open web editor
+                        </a>
+                        <button class="btn btn-outline-primary w-100" id="btnOpenTerminal" onclick="openTerminal()">
                             <i class="fas fa-terminal me-1"></i>Open menuconfig terminal
                         </button>
                     </div>

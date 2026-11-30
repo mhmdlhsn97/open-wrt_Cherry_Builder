@@ -4,7 +4,7 @@ import unittest
 
 import app
 
-PAGES = ['/', '/menuconfig', '/terminal?path=/tmp', '/db', '/files']
+PAGES = ['/', '/menuconfig', '/terminal?path=/tmp', '/menuconfig/editor', '/db', '/files']
 
 
 class UiConsistencyTests(unittest.TestCase):

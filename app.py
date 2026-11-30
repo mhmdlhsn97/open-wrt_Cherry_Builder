@@ -46,6 +46,7 @@ from build_request import BuildRequest
 from build_state import BuildStateMachine, ACTIVE_STATUSES as STATE_ACTIVE_STATUSES
 from build_locks import repository_lock, workspace_lock
 from kconfig import KconfigParser, KconfigSymbol, KconfigMenu, KconfigComment, KconfigChoice
+from kconfig_engine import get_engine as get_kconfig_engine, refresh_cached_signature
 
 app = Flask(
     __name__,
@@ -2190,6 +2191,12 @@ def menuconfig_page():
     return render_template('menuconfig.html', active_page='menuconfig')
 
 
+@app.route('/menuconfig/editor')
+def menuconfig_editor_page():
+    """Web form Kconfig editor backed by the KconfigLib engine."""
+    return render_template('kconfig-editor.html', active_page='menuconfig')
+
+
 @app.route('/terminal')
 def terminal_page():
     """Serve the browser terminal used to run `make menuconfig`."""
@@ -2378,6 +2385,62 @@ def _parse_kconfig_tree(parser, target=None):
         return parser.flatten(parser.tree)
 
 
+# --- KconfigLib engine helpers ---
+
+_kconfig_engine_lock = threading.RLock()
+
+
+def _get_kconfig_engine_for(repo_url, branch):
+    """Return a cached KconfigLib engine for a prepared tree, or None."""
+    if not repo_url or not branch:
+        return None
+    try:
+        repos_final_path = repos_final_path_for_config({'repo_url': repo_url, 'branch': branch})
+    except Exception:
+        return None
+    if not repos_final_path or not (repos_final_path / 'Config.in').is_file():
+        return None
+    try:
+        return get_kconfig_engine(repos_final_path)
+    except Exception as exc:  # noqa: BLE001 - fall back to the simple parser
+        app.logger.warning('KconfigLib could not parse %s: %s', repos_final_path, exc)
+        return None
+
+
+@app.route('/api/kconfig/tree', methods=['GET'])
+def kconfig_tree():
+    """Real Kconfig menu tree (KconfigLib) for the web editor."""
+    try:
+        repo_url = validate_repo_url(request.args.get('repo_url', ''))
+        branch = (request.args.get('branch') or '').strip()
+        if not repo_url or not branch or not BuildRequest._valid_branch(branch):
+            return jsonify({'error': 'A valid repo_url and branch are required.'}), 400
+
+        engine = _get_kconfig_engine_for(repo_url, branch)
+        if engine is None:
+            return jsonify({
+                'error': 'Prepared repos_final tree with Config.in not found. '
+                         'Prepare the source and run "Update & install feeds" first.',
+            }), 404
+
+        mode = request.args.get('mode', 'visible')
+        query = request.args.get('q', '')
+        with _kconfig_engine_lock:
+            tree = engine.tree(mode=mode, query=query)
+            stats = engine.stats()
+
+        return jsonify({
+            'repo_url': repo_url,
+            'branch': branch,
+            'engine': 'kconfiglib',
+            'mode': tree['mode'],
+            'nodes': tree['nodes'],
+            'stats': {**stats, 'tree': tree['stats']},
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
 @app.route('/api/kconfig/targets', methods=['GET'])
 def kconfig_targets():
     """Get available targets from the repos_final target/linux directory structure."""
@@ -2428,6 +2491,68 @@ def kconfig_symbols():
         repo_url = request.args.get('repo_url', '')
         branch = request.args.get('branch', '')
         target = request.args.get('target', '').strip() or None
+
+        # Prefer the real Kconfig implementation when the tree can be parsed.
+        engine = _get_kconfig_engine_for(validate_repo_url(repo_url), (branch or '').strip())
+        if engine is not None:
+            with _kconfig_engine_lock:
+                data = engine.tree(mode='visible')
+                stats = engine.stats()
+            nodes = []
+            for entry in data['nodes']:
+                kind = entry['type']
+                depth = entry.get('depth', 0)
+                if kind == 'symbol':
+                    nodes.append({
+                        'type': 'symbol',
+                        'depth': depth,
+                        'name': entry['name'],
+                        'sym_type': entry['sym_type'],
+                        'prompt': entry['prompt'],
+                        'help': entry['help'],
+                        'depends_on': entry['depends_on'],
+                        'default': entry['default'],
+                        'select': [],
+                        'visible': entry['visible'],
+                        'value': entry['value'],
+                        'choice': entry.get('choice', ''),
+                    })
+                elif kind == 'menu':
+                    nodes.append({
+                        'type': 'menu',
+                        'depth': depth,
+                        'name': entry['name'],
+                        'depends_on': '',
+                        'visible': entry['visible'],
+                    })
+                elif kind == 'comment':
+                    nodes.append({
+                        'type': 'comment',
+                        'depth': depth,
+                        'text': entry['text'],
+                        'depends_on': '',
+                        'visible': entry['visible'],
+                    })
+                elif kind == 'choice':
+                    nodes.append({
+                        'type': 'choice',
+                        'depth': depth,
+                        'name': entry['name'] or 'Choice',
+                        'depends_on': '',
+                        'visible': entry['visible'],
+                        'children': entry['children'],
+                    })
+            return jsonify({
+                'symbols': nodes,
+                'target': target,
+                'total': len(nodes),
+                'engine': 'kconfiglib',
+                'stats': {**stats, 'tree': data['stats']},
+            })
+
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
 
         parser = _get_kconfig_parser(repo_url, branch)
         if parser is None:
@@ -2493,13 +2618,25 @@ def kconfig_symbols():
 def kconfig_config():
     """Read current .config values for the selected repos_final source."""
     try:
-        repo_entry, error, status = get_requested_repos_final()
-        if error:
-            return jsonify({'error': error}), status
-
         target = request.args.get('target', '').strip() or None
         repo_url = request.args.get('repo_url', '')
         branch = request.args.get('branch', '')
+
+        engine = _get_kconfig_engine_for(validate_repo_url(repo_url), (branch or '').strip())
+        if engine is not None:
+            with _kconfig_engine_lock:
+                values = engine.values()
+                stats = engine.stats()
+            return jsonify({
+                'config': values,
+                'config_path': str(engine.config_path),
+                'engine': 'kconfiglib',
+                'stats': stats,
+            })
+
+        repo_entry, error, status = get_requested_repos_final()
+        if error:
+            return jsonify({'error': error}), status
 
         parser = _get_kconfig_parser(repo_url, branch)
         if parser is None:
@@ -2581,6 +2718,24 @@ def kconfig_save():
         if not repo_url or not branch:
             return jsonify({'error': 'repo_url and branch are required'}), 400
 
+        if not isinstance(selections, dict):
+            return jsonify({'error': 'selections must be an object'}), 400
+
+        engine = _get_kconfig_engine_for(repo_url, branch)
+        if engine is not None:
+            with _kconfig_engine_lock:
+                saved = engine.set_values(selections)
+                config_path = engine.save()
+                stats = engine.stats()
+                refresh_cached_signature(engine.tree_path)
+            return jsonify({
+                'status': 'saved',
+                'config_path': str(config_path),
+                'saved_count': saved,
+                'engine': 'kconfiglib',
+                'stats': stats,
+            })
+
         parser = _get_kconfig_parser(repo_url, branch)
         if parser is None:
             return jsonify({'error': 'Kconfig parser not available'}), 404
@@ -2588,9 +2743,6 @@ def kconfig_save():
         # Symbol types are needed to format values correctly (string quoting etc.).
         if not parser.symbols:
             _parse_kconfig_tree(parser, target or None)
-
-        if not isinstance(selections, dict):
-            return jsonify({'error': 'selections must be an object'}), 400
 
         # OpenWrt builds always use the top-level .config.
         config_path = Path(parser.root_dir) / ".config"

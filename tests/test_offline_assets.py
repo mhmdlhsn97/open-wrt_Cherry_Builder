@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 import app
 
-PAGES = ["/", "/menuconfig", "/terminal?path=/tmp", "/db", "/files"]
+PAGES = ["/", "/menuconfig", "/terminal?path=/tmp", "/menuconfig/editor", "/db", "/files"]
 VENDOR = Path(app.BASE_DIR) / "webui" / "static" / "vendor"
 
 
