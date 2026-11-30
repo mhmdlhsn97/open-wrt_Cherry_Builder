@@ -173,6 +173,9 @@
             btn.disabled = false;
             btn.innerHTML = '<i class="fas fa-sync-alt me-1"></i>Sync';
             syncPendingMap[which] = false;
+            if (typeof workflowBusy === 'object' && workflowBusy) workflowBusy[which] = false;
+            if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
+            if (typeof scheduleWorkflowRefresh === 'function') scheduleWorkflowRefresh(150);
 
             if (data.error) {
                 statusEl.innerHTML = `<span class="text-danger">${escapeHtml(data.error)}</span>`;
@@ -206,16 +209,19 @@
             if (!repoUrl) {
                 repoBranchStore[which] = [];
                 updateComboCount(cat);
+                if (typeof workflowBusy === 'object') workflowBusy[which] = false;
                 statusEl.textContent = isMain ? 'Enter a repository URL' : 'Optional: fork containing device profile commits';
+                if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
                 return;
             }
 
             if (forceNetworkSync) {
-                clearBuildWorkflowStatus();
                 btn.disabled = true;
                 btn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Syncing...';
                 statusEl.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Starting clone/fetch into <code>repos/</code>...</span>';
                 syncPendingMap[which] = true;
+                if (typeof workflowBusy === 'object') workflowBusy[which] = true;
+                if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
             }
 
             try {

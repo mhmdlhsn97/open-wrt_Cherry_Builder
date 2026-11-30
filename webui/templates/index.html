@@ -1,378 +1,547 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenWrt Custom Firmware Builder</title>
-    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+{% extends "base.html" %}
+{% block title %}OpenWrt Custom Firmware Builder{% endblock %}
+{% block head %}
+    <script src="{{ url_for('static', filename='vendor/socket.io/4.7.5/socket.io.min.js') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/index.css') }}">
-</head>
-<body>
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4 shadow-sm">
-        <div class="container">
-            <a class="navbar-brand fw-bold" href="/"><i class="fas fa-cube me-2 text-primary"></i>OpenWrt Custom Builder</a>
-            <div class="navbar-nav me-auto ms-3 flex-row gap-2">
-                <a class="nav-link active fw-semibold" href="/"><i class="fas fa-hammer me-1"></i>Builder</a>
-                <a class="nav-link" href="/db"><i class="fas fa-database me-1"></i>SQLite DB</a>
-            </div>
-            <div class="d-flex align-items-center gap-3">
-                <span class="navbar-text small" id="sys-info"></span>
-                <span class="navbar-text small" id="server-status"><i class="fas fa-circle text-danger me-1"></i> Server connecting...</span>
-            </div>
-        </div>
-    </nav>
+{% endblock %}
+{% block nav_right %}
+    <span class="navbar-text small" id="sys-info"></span>
+    <span class="navbar-text small" id="server-status"><i class="fas fa-circle text-danger me-1"></i>Server connecting...</span>
+{% endblock %}
+{% block content %}
+    <div class="container-xxl py-4">
+        <div id="sysWarning" class="alert alert-warning d-none" role="alert"></div>
 
-    <div class="container">
-        <div id="sysWarning" class="alert alert-warning d-none mb-3" role="alert"></div>
+        <!-- Overview: what this app does + current selection -->
+        <div class="row g-3 mb-3">
+            <div class="col-lg-8">
+                <div class="card intro-card h-100">
+                    <div class="card-body">
+                        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+                            <div>
+                                <h1 class="h4 mb-1">Build custom OpenWrt firmware</h1>
+                                <p class="text-muted mb-0">
+                                    Follow these six steps. Every result is stored on the server, so you can pause,
+                                    reload, or come back later — the app remembers what is ready.
+                                </p>
+                            </div>
+                            <span class="badge text-bg-secondary align-self-start" id="activeStateBadge">Idle</span>
+                        </div>
 
-        <!-- Build Configuration -->
-        <div class="card build-card">
-            <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
-                <h5 class="mb-0"><i class="fas fa-sliders-h me-2"></i>Build Configuration <span id="draftStatus" class="small text-white-50 ms-2" role="status"></span></h5>
-                <div class="dropdown">
-                    <button class="btn btn-sm btn-light dropdown-toggle" type="button" data-bs-toggle="dropdown" onclick="loadCachedReposMenu()">
-                        <i class="fas fa-folder-open me-1"></i>Cached Repos
-                    </button>
-                    <ul class="dropdown-menu dropdown-menu-end" id="cachedReposMenu" style="min-width: 340px;">
-                        <li><span class="dropdown-item-text text-muted small">Loading...</span></li>
-                    </ul>
+                        <div id="activeBuildBanner" class="active-build-banner d-none mt-3">
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                <div>
+                                    <strong><i class="fas fa-circle-notch fa-spin me-1"></i><span id="activeBuildStatus">Build running</span></strong>
+                                    <div class="small" id="activeBuildMeta"></div>
+                                </div>
+                                <a class="btn btn-sm btn-light" href="#step-build">View build</a>
+                            </div>
+                            <div class="progress mt-2" style="height: 6px;">
+                                <div class="progress-bar" id="activeBuildProgress" role="progressbar" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
-            <div class="card-body">
-                <form id="buildForm" onsubmit="startBuild(event)">
-                    <!-- Main Repository & Branch -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-md-5">
-                            <label class="form-label fw-bold">Main Repository URL</label>
+            <div class="col-lg-4">
+                <div class="card summary-card h-100">
+                    <div class="card-body">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <h2 class="h6 text-uppercase text-muted mb-0">Current selection</h2>
+                            <span class="small text-muted" id="draftStatus" role="status"></span>
+                        </div>
+                        <dl class="summary-list mb-0">
+                            <div><dt>Repository</dt><dd id="summaryRepo">—</dd></div>
+                            <div><dt>Branch</dt><dd id="summaryBranch">main</dd></div>
+                            <div><dt>Target</dt><dd id="summaryTarget">Not selected</dd></div>
+                            <div><dt>Packages</dt><dd id="summaryPackages">0</dd></div>
+                            <div><dt>Firmware blobs</dt><dd id="summaryBlobs">0</dd></div>
+                            <div><dt>Source tree</dt><dd id="summarySource">Not prepared</dd></div>
+                        </dl>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Step navigation -->
+        <nav class="workflow-nav" id="workflowNav" aria-label="Build steps">
+            <a class="workflow-nav-item" href="#step-source" data-step="source">
+                <span class="wf-num">1</span><span class="wf-title">Source</span><span class="wf-dot"></span>
+            </a>
+            <a class="workflow-nav-item" href="#step-customize" data-step="customize">
+                <span class="wf-num">2</span><span class="wf-title">Customize</span><span class="wf-dot"></span>
+            </a>
+            <a class="workflow-nav-item" href="#step-prepare" data-step="prepare">
+                <span class="wf-num">3</span><span class="wf-title">Prepare source</span><span class="wf-dot"></span>
+            </a>
+            <a class="workflow-nav-item" href="#step-feeds" data-step="feeds">
+                <span class="wf-num">4</span><span class="wf-title">Feeds</span><span class="wf-dot"></span>
+            </a>
+            <a class="workflow-nav-item" href="#step-configure" data-step="configure">
+                <span class="wf-num">5</span><span class="wf-title">Configure</span><span class="wf-dot"></span>
+            </a>
+            <a class="workflow-nav-item" href="#step-build" data-step="build">
+                <span class="wf-num">6</span><span class="wf-title">Build</span><span class="wf-dot"></span>
+            </a>
+        </nav>
+
+        <form id="buildForm" onsubmit="startBuild(event)" autocomplete="off">
+
+            <!-- STEP 1: Source -->
+            <section class="card step-card" id="step-source" data-step="source">
+                <div class="step-card-header">
+                    <div class="step-index">1</div>
+                    <div class="flex-grow-1">
+                        <h2 class="h5 mb-1">Choose the source repository</h2>
+                        <p class="text-muted small mb-0">
+                            OpenWrt is cloned once into <code>repos/</code> and reused for every build. Sync only when you want new commits.
+                        </p>
+                    </div>
+                    <span class="step-state" id="state_source">Checking…</span>
+                </div>
+                <div class="card-body">
+                    <div class="row g-3">
+                        <div class="col-xl-7">
+                            <label class="form-label fw-bold" for="mainRepoUrl">Main repository URL</label>
                             <div class="input-group position-relative">
                                 <input type="text" class="form-control" name="repo_url" id="mainRepoUrl" value="https://github.com/openwrt/openwrt.git"
-                                       placeholder="https://github.com/openwrt/openwrt.git" autocomplete="off" required
+                                       placeholder="https://github.com/openwrt/openwrt.git" required
                                        onfocus="showCombo('repo_url')" oninput="filterCombo('repo_url')">
-                                <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('repo_url')" title="Choose saved repo URL"></button>
-                                <button class="btn btn-outline-primary" type="button" id="syncMainBtn" onclick="syncRepo('main', true)" title="Clone/fetch repo into repos/ and refresh branches">
+                                <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('repo_url')" aria-label="Choose saved repository"></button>
+                                <button class="btn btn-primary" type="button" id="syncMainBtn" onclick="syncRepo('main', true)" title="Clone or fetch this repository into repos/">
                                     <i class="fas fa-sync-alt me-1"></i>Sync
                                 </button>
                                 <ul class="dropdown-menu combo-menu shadow" id="comboMenu_repo_url"></ul>
                             </div>
-                            <div class="form-text" id="mainRepoStatus">Checking local repo cache...</div>
+                            <div class="form-text" id="mainRepoStatus">Checking local repository cache…</div>
                         </div>
-                        <div class="col-md-4">
-                            <label class="form-label fw-bold">Branch <span class="badge bg-light text-dark border ms-1" id="mainBranchCount">0</span></label>
+                        <div class="col-xl-3 col-md-8">
+                            <label class="form-label fw-bold" for="mainBranchInput">
+                                Branch <span class="badge text-bg-light border ms-1" id="mainBranchCount">0</span>
+                            </label>
                             <div class="input-group position-relative">
-                                <input type="text" class="form-control" name="branch" id="mainBranchInput" value="main" placeholder="Select or type branch..." autocomplete="off" required
+                                <input type="text" class="form-control" name="branch" id="mainBranchInput" value="main" placeholder="Select or type a branch…" required
                                        onfocus="showCombo('branch')" oninput="filterCombo('branch')">
                                 <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('branch')" aria-label="Show branches"></button>
-                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('branch')" title="Save branch to SQLite DB"><i class="fas fa-bookmark"></i></button>
+                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('branch')" title="Save branch to the database"><i class="fas fa-bookmark"></i></button>
                                 <ul class="dropdown-menu combo-menu shadow" id="comboMenu_branch"></ul>
                             </div>
-                            <div class="form-text">Auto-filled from <code>repos/</code> &amp; SQLite DB</div>
+                            <div class="form-text">Branches come from the local cache and the database.</div>
                         </div>
-                        <div class="col-md-3">
-                            <label class="form-label fw-bold">Build Jobs (-j)</label>
-                            <input type="number" class="form-control" name="jobs" value="4" min="1" max="128" required>
-                            <div class="form-text">Parallel make jobs</div>
+                        <div class="col-xl-2 col-md-4 d-flex align-items-start">
+                            <div class="dropdown w-100">
+                                <button class="btn btn-outline-secondary w-100" type="button" data-bs-toggle="dropdown" onclick="loadCachedReposMenu()">
+                                    <i class="fas fa-folder-open me-1"></i>Cached repos
+                                </button>
+                                <ul class="dropdown-menu dropdown-menu-end w-100" id="cachedReposMenu" style="min-width: 320px;">
+                                    <li><span class="dropdown-item-text text-muted small">Loading…</span></li>
+                                </ul>
+                            </div>
                         </div>
                     </div>
+                </div>
+            </section>
 
-                    <!-- Target, Subtarget & Profile (dynamic from repos/) -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-md-3">
-                            <label class="form-label fw-bold">Target <span class="badge bg-light text-dark border ms-1" id="count_target">0</span></label>
-                            <div class="input-group position-relative">
-                                <input type="text" class="form-control form-control-sm search-input-sm" id="search_target" placeholder="Search target..." oninput="filterTargets()">
-                                <select class="form-select mt-1" name="target" id="input_target" onchange="loadSubtargets()">
-                                    <option value="">Select target...</option>
-                                </select>
-                                <button class="btn btn-outline-secondary" type="button" onclick="refreshTargets()" title="Refresh targets from repos/"><i class="fas fa-sync-alt me-1"></i></button>
-                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('target')" title="Save Target to SQLite DB"><i class="fas fa-bookmark"></i></button>
-                            </div>
-                            <div class="form-text">Discovered from the selected <code>repos_final/target/linux/</code> Makefiles</div>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label fw-bold">Subtarget <span class="badge bg-light text-dark border ms-1" id="count_subtarget">0</span></label>
-                            <div class="input-group position-relative">
-                                <input type="text" class="form-control form-control-sm search-input-sm" id="search_subtarget" placeholder="Search subtarget..." oninput="filterSubtargets()" disabled>
-                                <select class="form-select mt-1" name="subtarget" id="input_subtarget" onchange="loadProfiles()" disabled>
-                                    <option value="">Select subtarget...</option>
-                                </select>
-                                <button class="btn btn-outline-secondary" type="button" onclick="loadSubtargets()" title="Refresh subtargets"><i class="fas fa-sync-alt me-1"></i></button>
-                            </div>
-                            <div class="form-text">Auto-filled when target is selected</div>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label fw-bold">Device Profile <span class="badge bg-light text-dark border ms-1" id="count_profile">0</span></label>
-                            <div class="input-group position-relative">
-                                <input type="text" class="form-control form-control-sm search-input-sm" id="search_profile" placeholder="Search profile..." oninput="filterProfiles()" disabled>
-                                <select class="form-select mt-1" name="profile" id="input_profile" onchange="saveFieldToDb('profile')" disabled>
-                                    <option value="">Select profile...</option>
-                                </select>
-                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('profile')" title="Save Profile to SQLite DB"><i class="fas fa-bookmark"></i></button>
-                            </div>
-                            <div class="form-text">Auto-filled from image .mk files</div>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label fw-bold">Device / Label</label>
-                            <input type="text" class="form-control" name="device" id="input_device" placeholder="e.g. MyRouter" autocomplete="off"
-                                   onfocus="showCombo('device')" oninput="filterCombo('device')">
-                            <ul class="dropdown-menu combo-menu shadow" id="comboMenu_device"></ul>
-                            <div class="form-text">Saved in DB; friendly label in build history</div>
-                        </div>
+            <!-- STEP 2: Customize -->
+            <section class="card step-card" id="step-customize" data-step="customize">
+                <div class="step-card-header">
+                    <div class="step-index">2</div>
+                    <div class="flex-grow-1">
+                        <h2 class="h5 mb-1">Customize with cherry-picks <span class="badge text-bg-light border fw-normal">optional</span></h2>
+                        <p class="text-muted small mb-0">
+                            Apply commits from a second repository (for example a device-support fork) on top of the main source.
+                            Leave this off for a standard build.
+                        </p>
                     </div>
-
-                    <hr class="my-3">
-
-                    <!-- Files / Firmware Blobs (.bin) -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-md-7">
-                            <label class="form-label fw-bold"><i class="fas fa-wifi me-1"></i>Firmware Files / Blobs (.bin)</label>
-                            <div class="input-group mb-2">
-                                <input type="text" class="form-control form-control-sm search-input-sm" id="search_firmware_blobs" placeholder="Search firmware blobs..." oninput="filterFirmwareBlobs()">
-                            </div>
-                            <div class="firmware-blob-list" id="firmwareBlobList" style="max-height: 200px; overflow-y: auto; border: 1px solid #dee2e6; border-radius: 0.375rem; padding: 0.5rem; background: #f8f9fa;">
-                                <div class="text-muted small text-center">Loading firmware blobs...</div>
-                            </div>
-                            <div class="form-text">Included in the rootfs overlay at <code>files/lib/firmware/&lt;subfolder&gt;/</code> (installed as <code>/lib/firmware/&lt;subfolder&gt;/</code>)</div>
-                        </div>
-                        <div class="col-md-5 d-flex flex-column gap-2">
-                            <div class="input-group">
-                                <input type="file" class="form-control" id="firmwareBlobFile" accept=".bin,.fw,.image">
-                                <input type="text" class="form-control" id="firmwareBlobSubfolder" placeholder="subfolder (e.g. mediatek)" autocomplete="off">
-                            </div>
-                            <button class="btn btn-outline-primary" type="button" onclick="uploadFirmwareBlob()"><i class="fas fa-upload me-1"></i>Upload</button>
-                            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="refreshFirmwareBlobs()"><i class="fas fa-sync-alt me-1"></i>Refresh</button>
-                        </div>
-                    </div>
-
-                    <hr class="my-3">
-
-                    <!-- Menuconfig Packages -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-12">
-                            <div class="d-flex justify-content-between align-items-center">
-                                <div>
-                                    <label class="form-label fw-bold"><i class="fas fa-cogs me-1"></i>Menuconfig Packages</label>
-                                    <div class="form-text small">Pick packages/features from the selected <code>repos_final/package/</code> and <code>repos_final/feeds/</code>. Opens the menuconfig page.</div>
-                                </div>
-                                <div class="d-flex gap-2">
-                                    <button class="btn btn-outline-primary" type="button" onclick="window.location.href='/menuconfig'"><i class="fas fa-cogs me-1"></i>Open Menuconfig</button>
-                                    <button class="btn btn-outline-secondary" type="button" onclick="refreshMenuconfigPackages()"><i class="fas fa-sync-alt me-1"></i>Refresh</button>
-                                </div>
-                            </div>
-                            <div id="menuconfigPkgCount" class="small text-muted"></div>
-                        </div>
-                    </div>
-
+                    <span class="step-state" id="state_customize">Optional</span>
+                </div>
+                <div class="card-body">
                     <div class="form-check form-switch mb-2">
                         <input class="form-check-input" type="checkbox" name="use_cherry_picks" id="useCherryPicks" checked>
                         <label class="form-check-label fw-bold" for="useCherryPicks">Use cherry-picks from a second repository</label>
                         <div class="form-text" id="cherryPickModeHelp">Cherry-picks are optional; disable this switch for a standard build from the main repository only.</div>
                     </div>
+
                     <div id="cherryPickOptions">
-                    <hr class="my-3">
-                    <div class="row g-3 mb-3">
-                        <div class="col-md-6">
-                            <label class="form-label fw-bold"><i class="fas fa-code-branch me-1"></i>Cherry-Pick Remote URL</label>
-                            <div class="input-group position-relative">
-                                <input type="text" class="form-control" name="cherry_pick_remote" id="cpRepoUrl" placeholder="https://github.com/user/openwrt.git" autocomplete="off"
-                                       onfocus="showCombo('cherry_pick_remote')" oninput="filterCombo('cherry_pick_remote')">
-                                <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('cherry_pick_remote')" title="Choose saved cherry-pick repo"></button>
-                                <button class="btn btn-outline-primary" type="button" id="syncCpBtn" onclick="syncRepo('cherrypick', true)" title="Clone/fetch cherry-pick repo into repos/ and refresh branches">
-                                    <i class="fas fa-sync-alt me-1"></i>Sync
-                                </button>
-                                <ul class="dropdown-menu combo-menu shadow" id="comboMenu_cherry_pick_remote"></ul>
-                            </div>
-                            <div class="form-text" id="cpRepoStatus">Optional: fork containing device profile commits</div>
-                        </div>
-                        <div class="col-md-6">
-                            <label class="form-label fw-bold">Cherry-Pick Branch <span class="badge bg-light text-dark border ms-1" id="cpBranchCount">0</span></label>
-                            <div class="input-group position-relative">
-                                <input type="text" class="form-control" name="cherry_pick_branch" id="cpBranchInput" placeholder="Select or type branch..." autocomplete="off"
-                                       onfocus="showCombo('cherry_pick_branch')" oninput="filterCombo('cherry_pick_branch')">
-                                <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('cherry_pick_branch')" aria-label="Show cherry-pick branches"></button>
-                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('cherry_pick_branch')" title="Save branch to SQLite DB"><i class="fas fa-bookmark"></i></button>
-                                <ul class="dropdown-menu combo-menu shadow" id="comboMenu_cherry_pick_branch"></ul>
-                            </div>
-                            <div class="form-text">Auto-filled from <code>repos/</code> &amp; SQLite DB</div>
-                        </div>
-
-                        <div class="col-12">
-                            <div class="d-flex justify-content-between align-items-center mb-1">
-                                <label class="form-label fw-bold mb-0">Cherry-Pick Commits</label>
-                                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCherryPickCommitsFromBranch()">
-                                    <i class="fas fa-list me-1"></i>Browse Recent Commits on Branch
-                                </button>
-                            </div>
-                            <div id="cpCommitBrowser" class="border rounded p-2 mb-2 bg-light d-none">
-                                <div class="d-flex justify-content-between align-items-center mb-2">
-                                    <small class="fw-bold text-muted" id="cpCommitBrowserTitle">Recent commits</small>
-                                    <button type="button" class="btn-close btn-sm" onclick="document.getElementById('cpCommitBrowser').classList.add('d-none')"></button>
+                        <div class="row g-3 mt-1">
+                            <div class="col-md-6">
+                                <label class="form-label fw-bold" for="cpRepoUrl"><i class="fas fa-code-branch me-1"></i>Cherry-pick repository URL</label>
+                                <div class="input-group position-relative">
+                                    <input type="text" class="form-control" name="cherry_pick_remote" id="cpRepoUrl" placeholder="https://github.com/user/openwrt.git"
+                                           onfocus="showCombo('cherry_pick_remote')" oninput="filterCombo('cherry_pick_remote')">
+                                    <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('cherry_pick_remote')" aria-label="Choose saved cherry-pick repository"></button>
+                                    <button class="btn btn-primary" type="button" id="syncCpBtn" onclick="syncRepo('cherrypick', true)" title="Clone or fetch this repository into repos/">
+                                        <i class="fas fa-sync-alt me-1"></i>Sync
+                                    </button>
+                                    <ul class="dropdown-menu combo-menu shadow" id="comboMenu_cherry_pick_remote"></ul>
                                 </div>
-                                <div class="commit-list list-group list-group-flush small" id="cpCommitBrowserList"></div>
+                                <div class="form-text" id="cpRepoStatus">Optional: a fork containing the commits you want.</div>
                             </div>
-                            <div class="input-group mb-2">
-                                <input type="text" class="form-control" id="cherryPickCommits" placeholder="Paste commit SHA (or pick from branch commits above)">
-                                <button class="btn btn-outline-secondary" type="button" onclick="addCherryPick()"><i class="fas fa-plus me-1"></i>Add SHA</button>
+                            <div class="col-md-6">
+                                <label class="form-label fw-bold" for="cpBranchInput">
+                                    Cherry-pick branch <span class="badge text-bg-light border ms-1" id="cpBranchCount">0</span>
+                                </label>
+                                <div class="input-group position-relative">
+                                    <input type="text" class="form-control" name="cherry_pick_branch" id="cpBranchInput" placeholder="Select or type a branch…"
+                                           onfocus="showCombo('cherry_pick_branch')" oninput="filterCombo('cherry_pick_branch')">
+                                    <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('cherry_pick_branch')" aria-label="Show cherry-pick branches"></button>
+                                    <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('cherry_pick_branch')" title="Save branch to the database"><i class="fas fa-bookmark"></i></button>
+                                    <ul class="dropdown-menu combo-menu shadow" id="comboMenu_cherry_pick_branch"></ul>
+                                </div>
+                                <div class="form-text">Branches come from the local cache and the database.</div>
                             </div>
-                            <div id="cherryPickList" class="small"></div>
-                        </div>
-                    </div>
-                    </div>
 
-                    <hr class="my-3">
-
-                    <!-- repos_final actions -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-12">
-                            <div class="d-flex gap-2 flex-wrap">
-                                <button class="btn btn-outline-info" type="button" onclick="buildReposFinal()"><i class="fas fa-copy me-1"></i><span id="buildReposFinalLabel">Prepare repos_final + apply cherry-picks</span></button>
-                                <button class="btn btn-outline-warning" type="button" onclick="runFeedsOnReposFinal()"><i class="fas fa-download me-1"></i>Update Feeds on repos_final</button>
-                                <button class="btn btn-outline-danger" type="button" onclick="clearReposFinal()"><i class="fas fa-trash me-1"></i>Clear repos_final</button>
+                            <div class="col-12">
+                                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+                                    <label class="form-label fw-bold mb-0" for="cherryPickCommits">Commits to cherry-pick</label>
+                                    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCherryPickCommitsFromBranch()">
+                                        <i class="fas fa-list me-1"></i>Browse commits on this branch
+                                    </button>
+                                </div>
+                                <div id="cpCommitBrowser" class="border rounded p-2 mb-2 bg-light d-none">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <small class="fw-bold text-muted" id="cpCommitBrowserTitle">Recent commits</small>
+                                        <button type="button" class="btn-close btn-sm" onclick="document.getElementById('cpCommitBrowser').classList.add('d-none')"></button>
+                                    </div>
+                                    <div class="commit-list list-group list-group-flush small" id="cpCommitBrowserList"></div>
+                                </div>
+                                <div class="input-group">
+                                    <input type="text" class="form-control" id="cherryPickCommits" placeholder="Paste a commit SHA (or pick one from the list above)">
+                                    <button class="btn btn-outline-secondary" type="button" onclick="addCherryPick()"><i class="fas fa-plus me-1"></i>Add commit</button>
+                                </div>
+                                <div id="cherryPickList" class="small mt-2"></div>
                             </div>
-                            <div class="form-text">repos_final is built once and reused for discovery + builds without re-merging. Feeds step makes package menus available in menuconfig.</div>
-                            <div id="reposFinalStatus" class="small mt-1"></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- STEP 3: Prepare source -->
+            <section class="card step-card" id="step-prepare" data-step="prepare">
+                <div class="step-card-header">
+                    <div class="step-index">3</div>
+                    <div class="flex-grow-1">
+                        <h2 class="h5 mb-1">Prepare the source tree</h2>
+                        <p class="text-muted small mb-0">
+                            Merge the main repository and the selected cherry-picks into <code>repos_final/</code>.
+                            Target discovery, menuconfig, and the actual build all use this tree.
+                        </p>
+                    </div>
+                    <span class="step-state" id="state_prepare">Not prepared</span>
+                </div>
+                <div class="card-body">
+                    <div class="row g-3">
+                        <div class="col-lg-7">
+                            <div class="d-flex flex-wrap gap-2">
+                                <button class="btn btn-info" type="button" id="btnPrepareReposFinal" onclick="buildReposFinal()">
+                                    <i class="fas fa-layer-group me-1"></i><span id="buildReposFinalLabel">Prepare repos_final + apply cherry-picks</span>
+                                </button>
+                                <button class="btn btn-outline-danger" type="button" id="btnClearReposFinal" onclick="clearReposFinal()">
+                                    <i class="fas fa-broom me-1"></i>Clear prepared source
+                                </button>
+                            </div>
+                            <div id="reposFinalStatus" class="small mt-2"></div>
+                            <pre class="task-log d-none mt-2 mb-0" id="prepareLog" aria-live="polite"></pre>
+                        </div>
+                        <div class="col-lg-5">
+                            <div class="info-panel h-100">
+                                <div class="info-panel-title"><i class="fas fa-circle-info me-1"></i>What this step does</div>
+                                <ul class="small mb-0">
+                                    <li>Copies the cached source into a per-branch <code>repos_final/</code> tree.</li>
+                                    <li>Checks out the branch and applies the cherry-picked commits.</li>
+                                    <li>Stages the selected firmware blobs into <code>files/lib/firmware/</code>.</li>
+                                    <li>Every later build reuses this tree, so you rarely repeat it.</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- STEP 4: Feeds -->
+            <section class="card step-card" id="step-feeds" data-step="feeds">
+                <div class="step-card-header">
+                    <div class="step-index">4</div>
+                    <div class="flex-grow-1">
+                        <h2 class="h5 mb-1">Update OpenWrt feeds</h2>
+                        <p class="text-muted small mb-0">
+                            Feeds add package definitions (LuCI, routing, telephony, …) so they can be selected
+                            in menuconfig and included in the image.
+                        </p>
+                    </div>
+                    <span class="step-state" id="state_feeds">Not updated</span>
+                </div>
+                <div class="card-body">
+                    <div class="row g-3">
+                        <div class="col-lg-7">
+                            <div class="d-flex flex-wrap gap-2 align-items-center">
+                                <button class="btn btn-warning" type="button" id="btnRunFeeds" onclick="runFeedsOnReposFinal()">
+                                    <i class="fas fa-download me-1"></i>Update &amp; install feeds
+                                </button>
+                                <a class="btn btn-outline-primary" href="/menuconfig"><i class="fas fa-cogs me-1"></i>Open menuconfig</a>
+                            </div>
+                            <div id="feedsStatus" class="small mt-2"></div>
+                            <pre class="task-log d-none mt-2 mb-0" id="feedsLog" aria-live="polite"></pre>
+                        </div>
+                        <div class="col-lg-5">
+                            <div class="info-panel h-100">
+                                <div class="info-panel-title"><i class="fas fa-circle-info me-1"></i>Runs inside <code>repos_final</code></div>
+                                <ul class="small mb-0">
+                                    <li><code>./scripts/feeds update -a</code> — download feed indexes.</li>
+                                    <li><code>./scripts/feeds install -a</code> — link packages into the tree.</li>
+                                    <li>Re-run after changing the prepared source.</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- STEP 5: Configure -->
+            <section class="card step-card" id="step-configure" data-step="configure">
+                <div class="step-card-header">
+                    <div class="step-index">5</div>
+                    <div class="flex-grow-1">
+                        <h2 class="h5 mb-1">Choose the target and packages</h2>
+                        <p class="text-muted small mb-0">
+                            Targets, profiles and packages are discovered from the prepared <code>repos_final</code> tree.
+                        </p>
+                    </div>
+                    <span class="step-state" id="state_configure">Not selected</span>
+                </div>
+                <div class="card-body">
+                    <div id="stepConfigureHint" class="alert alert-warning py-2 small d-none"></div>
+
+                    <div class="row g-3">
+                        <div class="col-lg-4">
+                            <label class="form-label fw-bold" for="input_target">
+                                Target <span class="badge text-bg-light border ms-1" id="count_target">0</span>
+                            </label>
+                            <input type="text" class="form-control form-control-sm mb-1" id="search_target" placeholder="Filter targets…" oninput="filterTargets()">
+                            <div class="input-group">
+                                <select class="form-select" name="target" id="input_target" onchange="loadSubtargets()">
+                                    <option value="">Select target…</option>
+                                </select>
+                                <button class="btn btn-outline-secondary" type="button" onclick="refreshTargets()" title="Reload targets from repos_final"><i class="fas fa-sync-alt"></i></button>
+                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('target')" title="Save target to the database"><i class="fas fa-bookmark"></i></button>
+                            </div>
+                        </div>
+                        <div class="col-lg-4">
+                            <label class="form-label fw-bold" for="input_subtarget">
+                                Subtarget <span class="badge text-bg-light border ms-1" id="count_subtarget">0</span>
+                            </label>
+                            <input type="text" class="form-control form-control-sm mb-1" id="search_subtarget" placeholder="Filter subtargets…" oninput="filterSubtargets()" disabled>
+                            <div class="input-group">
+                                <select class="form-select" name="subtarget" id="input_subtarget" onchange="loadProfiles()" disabled>
+                                    <option value="">Select subtarget…</option>
+                                </select>
+                                <button class="btn btn-outline-secondary" type="button" onclick="loadSubtargets()" title="Reload subtargets"><i class="fas fa-sync-alt"></i></button>
+                            </div>
+                        </div>
+                        <div class="col-lg-4">
+                            <label class="form-label fw-bold" for="input_profile">
+                                Device profile <span class="badge text-bg-light border ms-1" id="count_profile">0</span>
+                            </label>
+                            <input type="text" class="form-control form-control-sm mb-1" id="search_profile" placeholder="Filter profiles…" oninput="filterProfiles()" disabled>
+                            <div class="input-group">
+                                <select class="form-select" name="profile" id="input_profile" onchange="saveFieldToDb('profile')" disabled>
+                                    <option value="">Select profile…</option>
+                                </select>
+                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('profile')" title="Save profile to the database"><i class="fas fa-bookmark"></i></button>
+                            </div>
+                        </div>
+                        <div class="col-md-6 position-relative">
+                            <label class="form-label fw-bold" for="input_device">Device / label</label>
+                            <input type="text" class="form-control" name="device" id="input_device" placeholder="e.g. MyRouter"
+                                   onfocus="showCombo('device')" oninput="filterCombo('device')">
+                            <ul class="dropdown-menu combo-menu shadow" id="comboMenu_device"></ul>
+                            <div class="form-text">Only used as a friendly label in build history.</div>
                         </div>
                     </div>
 
-                    <hr class="my-3">
+                    <hr class="my-4">
 
-                    <!-- Configuration & Packages -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-md-6">
-                            <label class="form-label fw-bold">Config File Path</label>
-                            <input type="text" class="form-control" name="config_file" placeholder="/path/to/.config">
-                        </div>
-                        <div class="col-md-6">
-                            <label class="form-label fw-bold">Or Upload .config File</label>
-                            <input type="file" class="form-control" id="configFileUpload" accept=".config">
-                            <div id="uploadedConfig" class="form-text mt-1 text-success fw-semibold"></div>
-                        </div>
-                    </div>
-
-                    <div class="row g-3 mb-3">
-                        <div class="col-12">
-                            <label class="form-label fw-bold">Packages to Install (comma-separated) <span class="badge bg-light text-dark border ms-1" id="count_packages">0</span></label>
+                    <div class="row g-3">
+                        <div class="col-lg-6">
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+                                <label class="form-label fw-bold mb-0" for="input_packages">
+                                    Packages <span class="badge text-bg-light border ms-1" id="count_packages">0</span>
+                                </label>
+                                <a class="btn btn-sm btn-outline-primary" href="/menuconfig"><i class="fas fa-cogs me-1"></i>Open menuconfig</a>
+                            </div>
                             <div class="input-group position-relative">
-                                <input type="text" class="form-control" name="packages" id="input_packages" placeholder="luci, luci-app-statistics, vim, curl" autocomplete="off"
+                                <input type="text" class="form-control" name="packages" id="input_packages" placeholder="luci, luci-app-statistics, vim, curl"
                                        onfocus="showCombo('packages')" oninput="filterCombo('packages')">
                                 <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleCombo('packages')" aria-label="Show saved package lists"></button>
-                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('packages')" title="Save package list to SQLite DB"><i class="fas fa-bookmark"></i></button>
+                                <button class="btn btn-outline-secondary" type="button" onclick="saveFieldToDb('packages')" title="Save this package list to the database"><i class="fas fa-bookmark"></i></button>
                                 <ul class="dropdown-menu combo-menu shadow" id="comboMenu_packages"></ul>
                             </div>
-                            <div class="form-text">Saved in DB; appended as <code>CONFIG_PACKAGE_&lt;name&gt;=y</code> before <code>make defconfig</code></div>
+                            <div class="form-text">Comma-separated. Each entry becomes <code>CONFIG_PACKAGE_&lt;name&gt;=y</code> before <code>make defconfig</code>.</div>
+                            <div id="menuconfigPkgCount" class="small text-muted mt-1"></div>
+                        </div>
+                        <div class="col-lg-6">
+                            <label class="form-label fw-bold" for="configFileUpload">Custom <code>.config</code> <span class="text-muted fw-normal">(optional)</span></label>
+                            <div class="input-group mb-1">
+                                <input type="text" class="form-control" name="config_file" placeholder="/path/to/.config">
+                            </div>
+                            <input type="file" class="form-control form-control-sm" id="configFileUpload" accept=".config">
+                            <div id="uploadedConfig" class="form-text mt-1 text-success fw-semibold"></div>
+                            <div class="form-text">Uploading replaces the target/package options above with the file contents.</div>
                         </div>
                     </div>
 
-                    <div class="form-check mb-3">
-                        <input class="form-check-input" type="checkbox" name="fresh_build" id="fresh_build">
-                        <label class="form-check-label fw-bold text-danger" for="fresh_build">
-                            <i class="fas fa-rotate me-1"></i>Fresh Build (re-copy clean source from <code>repos/</code> instead of reusing build workspace)
-                        </label>
-                    </div>
-                    <!-- Debug level checkboxes -->
-                    <div class="form-check form-switch mb-2">
-                        <input class="form-check-input" type="checkbox" name="debug_l1" id="debug_l1">
-                        <label class="form-check-label" for="debug_l1">Debug Level 1 (V=s)</label>
-                    </div>
-                    <div class="form-check form-switch mb-2">
-                        <input class="form-check-input" type="checkbox" name="debug_l2" id="debug_l2">
-                        <label class="form-check-label" for="debug_l2">Debug Level 2 (V=sC)</label>
-                    </div>
+                    <hr class="my-4">
 
-                    <div class="d-flex gap-2 justify-content-end">
-                        <button type="submit" id="startBtn" class="btn btn-success px-4"><i class="fas fa-play me-2"></i>Start Build</button>
-                        <button type="button" class="btn btn-danger px-4" id="stopBtn" style="display:none" onclick="stopBuild()"><i class="fas fa-stop me-2"></i>Stop Build</button>
-                    </div>
-                </form>
-            </div>
-        </div>
-
-        <!-- Quick Action Buttons -->
-        <div class="card build-card">
-            <div class="card-body py-2">
-                <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center">
-                    <span class="fw-bold text-muted"><i class="fas fa-bolt me-1"></i>Quick Tools:</span>
-                    <div class="d-flex gap-2">
-                        <button class="btn btn-sm btn-outline-danger" onclick="clearCache()"><i class="fas fa-trash me-1"></i>Clear Build Cache</button>
-                        <button class="btn btn-sm btn-outline-warning" onclick="freshBuild()"><i class="fas fa-sync me-1"></i>Fresh Build from Scratch</button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Build Output & Terminal -->
-        <div class="card build-card">
-            <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <div class="d-flex align-items-center gap-2">
-                    <h6 class="mb-0"><i class="fas fa-terminal me-2 text-warning"></i>Build Output</h6>
-                    <span class="badge bg-secondary" id="lineCountBadge">0 lines</span>
-                </div>
-                <div class="d-flex align-items-center gap-3 flex-wrap">
-                    <div class="form-check form-switch text-white small mb-0">
-                        <input class="form-check-input" type="checkbox" id="errorsOnly" onchange="applyOutputFilter()">
-                        <label class="form-check-label" for="errorsOnly">Errors only</label>
-                    </div>
-                    <div class="form-check form-switch text-white small mb-0">
-                        <input class="form-check-input" type="checkbox" id="autoScroll" checked>
-                        <label class="form-check-label" for="autoScroll">Auto-scroll</label>
-                    </div>
-                    <span class="status-badge rounded bg-secondary" id="statusBadge"><i class="fas fa-circle text-muted me-1"></i>Idle</span>
-                </div>
-            </div>
-            <!-- Build Stage Progress Pills -->
-            <div class="bg-light border-bottom px-3 py-2 d-flex flex-wrap gap-2 align-items-center" id="stageBar">
-                <span class="stage-pill" data-stage="cloning">1. Clone / Pull</span>
-                <span class="stage-pill" data-stage="cherry_picking">2. Cherry-Pick</span>
-                <span class="stage-pill" data-stage="preparing_repos_final">3. Merge repos_final</span>
-                <span class="stage-pill" data-stage="updating_feeds">4. Feeds</span>
-                <span class="stage-pill" data-stage="configuring">5. Configure</span>
-                <span class="stage-pill" data-stage="building">6. Compile</span>
-                <span class="stage-pill" data-stage="completed">7. Done</span>
-            </div>
-            <div class="card-body p-0">
-                <div class="terminal" id="terminal"></div>
-            </div>
-            <div class="card-footer bg-light">
-                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-                    <small class="text-muted fw-bold" id="buildTime"></small>
-                    <div class="d-flex gap-2 flex-wrap">
-                        <button class="btn btn-sm btn-outline-secondary" onclick="downloadTerminalLog()"><i class="fas fa-file-download me-1"></i>Save Log</button>
-                        <button class="btn btn-sm btn-outline-secondary" onclick="clearTerminal()"><i class="fas fa-broom me-1"></i>Clear Screen</button>
-                        <div class="btn-group btn-group-sm">
-                            <a id="downloadLink" class="btn btn-primary disabled" download><i class="fas fa-download me-1"></i>Download Artifact</a>
-                            <button type="button" id="artifactsMenuBtn" class="btn btn-primary dropdown-toggle dropdown-toggle-split disabled" data-bs-toggle="dropdown" aria-expanded="false">
-                                <span class="visually-hidden">All Artifacts</span>
-                            </button>
-                            <ul class="dropdown-menu dropdown-menu-end" id="artifactsMenu"></ul>
+                    <div class="row g-3">
+                        <div class="col-lg-7">
+                            <label class="form-label fw-bold"><i class="fas fa-wifi me-1"></i>Firmware files / blobs <span class="badge text-bg-light border ms-1" id="firmwareBlobCount">0</span></label>
+                            <input type="text" class="form-control form-control-sm mb-2" id="search_firmware_blobs" placeholder="Filter firmware blobs…" oninput="filterFirmwareBlobs()">
+                            <div class="firmware-blob-list" id="firmwareBlobList">
+                                <div class="text-muted small text-center">Loading firmware blobs…</div>
+                            </div>
+                            <div class="form-text">Staged in the rootfs overlay at <code>files/lib/firmware/&lt;subfolder&gt;/</code>.</div>
+                        </div>
+                        <div class="col-lg-5">
+                            <label class="form-label fw-bold">Add firmware blob</label>
+                            <input type="file" class="form-control form-control-sm mb-2" id="firmwareBlobFile" accept=".bin,.fw,.image">
+                            <div class="input-group mb-2">
+                                <input type="text" class="form-control form-control-sm" id="firmwareBlobSubfolder" placeholder="subfolder, e.g. mediatek">
+                                <button class="btn btn-outline-primary btn-sm" type="button" onclick="uploadFirmwareBlob()"><i class="fas fa-upload me-1"></i>Upload</button>
+                            </div>
+                            <button class="btn btn-sm btn-outline-secondary w-100" type="button" onclick="refreshFirmwareBlobs()"><i class="fas fa-sync-alt me-1"></i>Refresh blob list</button>
+                            <div class="form-text">Blobs are copied into the prepared source and into each build workspace.</div>
                         </div>
                     </div>
                 </div>
-            </div>
-        </div>
+            </section>
 
-        <!-- Build History -->
-        <div class="card build-card">
-            <div class="card-header bg-light d-flex justify-content-between align-items-center">
-                <h6 class="mb-0"><i class="fas fa-history me-2 text-primary"></i>Build History</h6>
+            <!-- STEP 6: Build -->
+            <section class="card step-card" id="step-build" data-step="build">
+                <div class="step-card-header">
+                    <div class="step-index">6</div>
+                    <div class="flex-grow-1">
+                        <h2 class="h5 mb-1">Build the firmware</h2>
+                        <p class="text-muted small mb-0">
+                            The prepared source is copied into a build workspace, configured, compiled with <code>make -jN</code>,
+                            and the resulting images are collected for download.
+                        </p>
+                    </div>
+                    <span class="step-state" id="state_build">Not started</span>
+                </div>
+                <div class="card-body">
+                    <div class="row g-3 align-items-end mb-3">
+                        <div class="col-md-3">
+                            <label class="form-label fw-bold" for="input_jobs">Parallel jobs (-j)</label>
+                            <input type="number" class="form-control" name="jobs" id="input_jobs" value="4" min="1" max="128" required>
+                        </div>
+                        <div class="col-md-5">
+                            <div class="form-check form-switch mb-1">
+                                <input class="form-check-input" type="checkbox" name="fresh_build" id="fresh_build">
+                                <label class="form-check-label" for="fresh_build">Fresh build <span class="text-muted fw-normal">(re-copy everything, discard caches)</span></label>
+                            </div>
+                            <div class="form-check form-switch mb-1">
+                                <input class="form-check-input" type="checkbox" name="debug_l1" id="debug_l1">
+                                <label class="form-check-label" for="debug_l1">Verbose build <code>V=s</code></label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="debug_l2" id="debug_l2">
+                                <label class="form-check-label" for="debug_l2">Verbose + keep going <code>V=sc</code></label>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="build-summary-box" id="buildSummary">
+                                <div><span>Target</span><strong id="buildSummaryTarget">Not selected</strong></div>
+                                <div><span>Packages</span><strong id="buildSummaryPackages">0</strong></div>
+                                <div><span>Source</span><strong id="buildSummarySource">Not prepared</strong></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="canStartHint" class="alert alert-warning py-2 small d-none"></div>
+
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        <button type="submit" id="startBtn" class="btn btn-success btn-lg px-4"><i class="fas fa-play me-2"></i>Start build</button>
+                        <button type="button" class="btn btn-danger btn-lg px-4" id="stopBtn" style="display:none" onclick="stopBuild()"><i class="fas fa-stop me-2"></i>Stop build</button>
+                        <button type="button" class="btn btn-outline-warning" onclick="freshBuild()" title="Re-copy the source and discard cached build output"><i class="fas fa-rotate me-1"></i>Fresh build</button>
+                        <button type="button" class="btn btn-outline-danger" onclick="clearCache()" title="Remove build_dir/staging_dir/tmp/bin from the workspace"><i class="fas fa-broom me-1"></i>Clear build cache</button>
+                    </div>
+
+                    <div class="output-panel">
+                        <div class="output-toolbar">
+                            <div class="d-flex align-items-center gap-2">
+                                <i class="fas fa-terminal text-warning"></i>
+                                <strong class="small">Build output</strong>
+                                <span class="badge text-bg-secondary" id="lineCountBadge">0 lines</span>
+                                <span class="status-badge" id="statusBadge"><i class="fas fa-circle me-1"></i>Idle</span>
+                            </div>
+                            <div class="d-flex align-items-center gap-3 flex-wrap">
+                                <div class="form-check form-switch small mb-0">
+                                    <input class="form-check-input" type="checkbox" id="errorsOnly" onchange="applyOutputFilter()">
+                                    <label class="form-check-label" for="errorsOnly">Errors only</label>
+                                </div>
+                                <div class="form-check form-switch small mb-0">
+                                    <input class="form-check-input" type="checkbox" id="autoScroll" checked>
+                                    <label class="form-check-label" for="autoScroll">Auto-scroll</label>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="stage-bar" id="stageBar">
+                            <span class="stage-pill" data-stage="cloning">1. Clone / pull</span>
+                            <span class="stage-pill" data-stage="cherry_picking">2. Cherry-pick</span>
+                            <span class="stage-pill" data-stage="preparing_repos_final">3. Merge source</span>
+                            <span class="stage-pill" data-stage="updating_feeds">4. Feeds</span>
+                            <span class="stage-pill" data-stage="configuring">5. Configure</span>
+                            <span class="stage-pill" data-stage="building">6. Compile</span>
+                            <span class="stage-pill" data-stage="completed">7. Done</span>
+                        </div>
+                        <div class="terminal" id="terminal"></div>
+                        <div class="output-footer">
+                            <small class="text-muted fw-bold" id="buildTime"></small>
+                            <div class="d-flex gap-2 flex-wrap">
+                                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="downloadTerminalLog()"><i class="fas fa-file-download me-1"></i>Save log</button>
+                                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="clearTerminal()"><i class="fas fa-broom me-1"></i>Clear screen</button>
+                                <div class="btn-group btn-group-sm">
+                                    <a id="downloadLink" class="btn btn-primary disabled" download><i class="fas fa-download me-1"></i>Download firmware</a>
+                                    <button type="button" id="artifactsMenuBtn" class="btn btn-primary dropdown-toggle dropdown-toggle-split disabled" data-bs-toggle="dropdown" aria-expanded="false">
+                                        <span class="visually-hidden">All artifacts</span>
+                                    </button>
+                                    <ul class="dropdown-menu dropdown-menu-end" id="artifactsMenu"></ul>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </form>
+
+        <!-- Build history -->
+        <div class="card step-card">
+            <div class="step-card-header">
+                <div class="step-index step-index-muted"><i class="fas fa-history"></i></div>
+                <div class="flex-grow-1">
+                    <h2 class="h5 mb-1">Build history</h2>
+                    <p class="text-muted small mb-0">Every build is stored in SQLite with its config, logs and artifacts.</p>
+                </div>
                 <div class="d-flex gap-2">
-                    <a href="/db" class="btn btn-sm btn-outline-dark"><i class="fas fa-database me-1"></i>Manage SQLite DB</a>
-                    <button class="btn btn-sm btn-outline-secondary" onclick="loadHistory()"><i class="fas fa-rotate me-1"></i>Refresh</button>
+                    <a href="/db" class="btn btn-sm btn-outline-dark"><i class="fas fa-database me-1"></i>Manage database</a>
+                    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadHistory()"><i class="fas fa-rotate me-1"></i>Refresh</button>
                 </div>
             </div>
             <div class="card-body">
-                <div id="historyList" class="small"></div>
+                <div id="historyList" class="small">
+                    <p class="text-muted mb-0">Loading build history…</p>
+                </div>
             </div>
         </div>
     </div>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+{% endblock %}
+{% block scripts %}
     <script src="{{ url_for('static', filename='js/build-draft.js') }}"></script>
     <script src="{{ url_for('static', filename='js/index-core.js') }}"></script>
-<script src="{{ url_for('static', filename='js/index-repositories.js') }}"></script>
-<script src="{{ url_for('static', filename='js/index-targets.js') }}"></script>
-<script src="{{ url_for('static', filename='js/index-filters.js') }}"></script>
-<script src="{{ url_for('static', filename='js/index-firmware.js') }}"></script>
-<script src="{{ url_for('static', filename='js/index-repos-final.js') }}"></script>
-</body>
-</html>
+    <script src="{{ url_for('static', filename='js/index-workflow.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/index-repositories.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/index-targets.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/index-filters.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/index-firmware.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/index-repos-final.js') }}"></script>
+{% endblock %}

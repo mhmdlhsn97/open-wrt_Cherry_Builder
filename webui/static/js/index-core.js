@@ -30,7 +30,21 @@ return window.writeBuildDraft({
 }
 
 const socket = io();
-        const ACTIVE_STATUSES = ['starting', 'cloning', 'cherry_picking', 'preparing_repos_final', 'updating_feeds', 'configuring', 'building'];
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function escapeAttr(value) {
+            return String(value ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+        }
+
+        const ACTIVE_STATUSES = ['queued', 'starting', 'cloning', 'cherry_picking', 'preparing_repos_final', 'updating_feeds', 'configuring', 'building'];
+
         const STAGE_ORDER = ['cloning', 'cherry_picking', 'preparing_repos_final', 'updating_feeds', 'configuring', 'building', 'completed'];
 
         let currentSessionId = null;
@@ -66,9 +80,9 @@ const socket = io();
             branch: { inputId: 'mainBranchInput', menuId: 'comboMenu_branch', repoKey: 'main', countId: 'mainBranchCount' },
             cherry_pick_remote: { inputId: 'cpRepoUrl', menuId: 'comboMenu_cherry_pick_remote', repoKey: null, countId: null, onSelect: () => syncRepo('cherrypick', false) },
             cherry_pick_branch: { inputId: 'cpBranchInput', menuId: 'comboMenu_cherry_pick_branch', repoKey: 'cherrypick', countId: 'cpBranchCount', onSelect: () => loadCherryPickCommitsFromBranch(true) },
-            target: { inputId: 'input_target', menuId: 'comboMenu_target', repoKey: null, countId: 'count_target' },
-            profile: { inputId: 'input_profile', menuId: 'comboMenu_profile', repoKey: null, countId: 'count_profile' },
-            device: { inputId: 'input_device', menuId: 'comboMenu_device', repoKey: null, countId: 'count_device' },
+            target: { inputId: 'input_target', menuId: 'comboMenu_target', repoKey: null, countId: null },
+            profile: { inputId: 'input_profile', menuId: 'comboMenu_profile', repoKey: null, countId: null },
+            device: { inputId: 'input_device', menuId: 'comboMenu_device', repoKey: null, countId: null },
             packages: { inputId: 'input_packages', menuId: 'comboMenu_packages', repoKey: null, countId: 'count_packages' },
         };
 
@@ -76,6 +90,7 @@ const socket = io();
         socket.on('connect', () => {
             document.getElementById('server-status').innerHTML = '<i class="fas fa-circle text-success me-1"></i> Server connected';
             syncActiveBuild();
+            if (typeof refreshWorkflowState === 'function') refreshWorkflowState();
         });
 
         socket.on('disconnect', () => {
@@ -279,11 +294,13 @@ const socket = io();
             const color = getStatusColor(status);
             badge.className = `status-badge rounded bg-${color}`;
             badge.innerHTML = `<i class="fas fa-circle text-white me-1"></i>${status.toUpperCase()}`;
+            if (typeof noteBuildStatus === 'function') noteBuildStatus(status);
         }
 
         function getStatusColor(status) {
             const colors = {
                 'pending': 'secondary',
+                'queued': 'info',
                 'starting': 'info',
                 'cloning': 'info',
                 'cherry_picking': 'warning',
@@ -308,4 +325,5 @@ const socket = io();
                 startBtn.disabled = false;
                 stopBtn.style.display = 'none';
             }
+            if (typeof updateStartAvailability === 'function') updateStartAvailability();
         }

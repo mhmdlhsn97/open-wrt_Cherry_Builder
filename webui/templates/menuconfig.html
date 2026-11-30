@@ -1,104 +1,139 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Menuconfig - OpenWrt Kconfig Editor</title>
-    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+{% extends "base.html" %}
+{% block title %}Menuconfig - OpenWrt Builder{% endblock %}
+{% block head %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/menuconfig.css') }}">
-</head>
-<body>
-    <nav class="navbar navbar-expand-lg navbar-dark mb-3 shadow-sm">
-        <div class="container">
-            <a class="navbar-brand fw-bold" href="/"><i class="fas fa-arrow-left me-2"></i>OpenWrt Custom Builder</a>
-            <span class="navbar-brand fw-bold text-primary"><i class="fas fa-cogs me-2"></i>Menuconfig</span>
-            <div class="d-flex align-items-center gap-3">
-                <a href="/" class="btn btn-sm btn-outline-light"><i class="fas fa-hammer me-1"></i>Back to Builder</a>
+{% endblock %}
+{% block nav_right %}
+    <a href="/#step-configure" class="btn btn-sm btn-outline-light"><i class="fas fa-arrow-left me-1"></i>Back to step 5</a>
+{% endblock %}
+{% block content %}
+    <div class="container">
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-body p-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+                    <div>
+                        <div class="text-uppercase small fw-bold text-primary mb-1">Step 5 · Configure</div>
+                        <h1 class="h4 mb-2"><i class="fas fa-terminal me-2"></i>Interactive menuconfig</h1>
+                        <p class="text-muted mb-0">
+                            This opens a real terminal running <code>make menuconfig</code> inside the prepared
+                            <code>repos_final</code> tree. Navigate with the arrow keys, toggle options with space,
+                            then choose <strong>Exit</strong> and confirm <strong>Yes</strong> to save.
+                        </p>
+                    </div>
+                    <span class="badge text-bg-light border">Optional</span>
+                </div>
+
+                <div class="row g-3 mt-3">
+                    <div class="col-md-8">
+                        <label class="form-label fw-bold small">Prepared source tree</label>
+                        <input type="text" class="form-control form-control-sm" id="txtReposFinal" readonly placeholder="No repos_final selected">
+                        <div class="form-text" id="reposFinalHint">The path is detected from the build draft (repository + branch).</div>
+                    </div>
+                    <div class="col-md-4 d-flex align-items-end">
+                        <button class="btn btn-primary w-100" id="btnOpenTerminal" onclick="openTerminal()">
+                            <i class="fas fa-terminal me-1"></i>Open menuconfig terminal
+                        </button>
+                    </div>
+                </div>
+
+                <div class="alert alert-info mt-3 mb-0 py-2 small">
+                    <i class="fas fa-circle-info me-1"></i>
+                    Saving in menuconfig writes <code>.config</code> into the prepared tree. The builder reuses that file
+                    when the target field is empty, and keeps your package selections when it is not.
+                </div>
             </div>
         </div>
-    </nav>
 
-    <div class="container-fluid">
-        <!-- Toolbar -->
-        <div class="card mb-3 border-secondary">
-            <div class="card-body py-2">
-                <div class="row g-2 align-items-center">
-                    <div class="col-md-3">
-                        <label class="form-label mb-0 small fw-bold">Target</label>
-                        <select class="form-select form-select-sm" id="menuTarget" onchange="loadSymbols()">
-                            <option value="">Select target...</option>
-                        </select>
-                    </div>
-                    <div class="col-md-3">
-                        <label class="form-label mb-0 small fw-bold">Subtarget</label>
-                        <select class="form-select form-select-sm" id="menuSubtarget" onchange="loadSymbols()" disabled>
-                            <option value="">All subtargets</option>
-                        </select>
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h2 class="h6 text-uppercase text-muted mb-0">Current build draft</h2>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="loadDraft()"><i class="fas fa-rotate me-1"></i>Refresh</button>
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label fw-bold small">Repository</label>
+                        <input type="text" class="form-control form-control-sm" id="draftRepo" readonly>
                     </div>
                     <div class="col-md-4">
-                        <label class="form-label mb-0 small fw-bold">Search</label>
-                        <input type="text" class="form-control form-control-sm" id="kconfigSearch" placeholder="Search symbols..." oninput="filterTree()">
+                        <label class="form-label fw-bold small">Branch</label>
+                        <input type="text" class="form-control form-control-sm" id="draftBranch" readonly>
                     </div>
-                    <div class="col-md-2 d-flex gap-2">
-                        <button class="btn btn-outline-primary btn-sm w-100" onclick="refreshTargets()"><i class="fas fa-sync-alt me-1"></i>Refresh</button>
-                        <button class="btn btn-success btn-sm w-100" onclick="saveConfig()"><i class="fas fa-save me-1"></i>Save</button>
+                    <div class="col-md-4">
+                        <label class="form-label fw-bold small">Selected target</label>
+                        <input type="text" class="form-control form-control-sm" id="draftTarget" readonly>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- Main split view -->
-        <div class="row g-0 h-100" style="min-height: 600px;">
-            <!-- Left: Kconfig tree -->
-            <div class="col-12 col-lg-6 border-end border-secondary overflow-auto" style="height: 600px;">
-                <div class="p-2">
-                    <div class="mb-2 small text-muted" id="kconfigStats">Loading Kconfig symbols...</div>
-                    <div class="kconfig-tree" id="kconfigTree">
-                        <div class="empty-state" id="kconfigLoading">
-                            <i class="fas fa-spinner fa-spin fa-2x mb-2"></i><br>
-                            Loading Kconfig tree...
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Right: Help panel -->
-            <div class="col-12 col-lg-6 bg-light border border-secondary overflow-auto" style="height: 600px;">
-                <div class="p-3 border-bottom border-secondary">
-                    <h6 class="mb-2"><i class="fas fa-question-circle me-2"></i>Help</h6>
-                    <div id="kconfigHelp">
-                        <p class="text-muted">Select a symbol to view its help text.</p>
-                    </div>
-                </div>
-                <div class="p-3" id="kconfigHelpContent">
-                    <!-- Help content goes here -->
-                </div>
-            </div>
-        </div>
-
-        <!-- Bottom action bar -->
-        <div class="card mt-3 border-secondary">
-            <div class="card-body py-2">
-                <div class="d-flex justify-content-between align-items-center">
-                    <div class="small text-muted">
-                        <i class="fas fa-info-circle me-1"></i>
-                        <span id="kconfigStatus">Ready</span>
-                    </div>
-                    <div class="d-flex gap-2">
-                        <button class="btn btn-outline-secondary btn-sm" onclick="loadConfig()"><i class="fas fa-download me-1"></i>Load .config</button>
-                        <button class="btn btn-outline-primary btn-sm" onclick="expandAll()"><i class="fas fa-expand me-1"></i>Expand All</button>
-                        <button class="btn btn-outline-primary btn-sm" onclick="collapseAll()"><i class="fas fa-compress me-1"></i>Collapse All</button>
-                        <button class="btn btn-primary btn-sm" onclick="goToBuilder()"><i class="fas fa-hammer me-1"></i>Go to Builder</button>
-                    </div>
-                </div>
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-body">
+                <h2 class="h6 text-uppercase text-muted">Before you start</h2>
+                <ol class="mb-0 small">
+                    <li class="mb-1">Prepare the source tree in the Builder (step 3) — menuconfig needs the merged <code>repos_final</code> directory.</li>
+                    <li class="mb-1">Run <strong>Update &amp; install feeds</strong> (step 4) so packages such as LuCI appear in the menus.</li>
+                    <li>When you exit menuconfig, return to the Builder and press <strong>Start build</strong>.</li>
+                </ol>
             </div>
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+{% endblock %}
+{% block scripts %}
     <script src="{{ url_for('static', filename='js/build-draft.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/menuconfig.js') }}"></script>
-</body>
-</html>
+    <script>
+    let draft = null;
+
+    async function loadDraft() {
+        try { draft = window.readBuildDraft ? window.readBuildDraft() : null; } catch (e) { draft = null; }
+
+        const repoEl = document.getElementById('draftRepo');
+        const branchEl = document.getElementById('draftBranch');
+        const targetEl = document.getElementById('draftTarget');
+        const txt = document.getElementById('txtReposFinal');
+        const hint = document.getElementById('reposFinalHint');
+        const btn = document.getElementById('btnOpenTerminal');
+
+        if (!draft || !draft.repo_url || !draft.branch) {
+            repoEl.value = '(none)'; branchEl.value = '(none)'; targetEl.value = '(none)';
+            txt.value = ''; txt.disabled = true; btn.disabled = true;
+            hint.textContent = 'Open the Builder in this tab and choose a repository + branch first.';
+            return;
+        }
+
+        repoEl.value = draft.repo_url;
+        branchEl.value = draft.branch;
+        targetEl.value = [draft.target, draft.subtarget, draft.profile].filter(Boolean).join(' / ') || '(not selected)';
+
+        let detected = false;
+        try {
+            const params = new URLSearchParams({ repo_url: draft.repo_url, branch: draft.branch });
+            const res = await fetch(`/api/menuconfig/repos_final_path?${params.toString()}`);
+            const data = await res.json();
+            if (data.path && data.exists) {
+                txt.value = data.path;
+                btn.disabled = false;
+                detected = true;
+                hint.textContent = 'Source tree is ready — you can open the terminal.';
+            }
+        } catch (e) {
+            // fall through to the manual hint
+        }
+
+        if (!detected) {
+            txt.value = '';
+            btn.disabled = true;
+            hint.textContent = 'This branch has not been prepared yet — run “Prepare repos_final” in step 3 first.';
+        }
+    }
+
+    function openTerminal() {
+        const path = document.getElementById('txtReposFinal').value;
+        if (!path) { alert('No prepared repos_final source selected.'); return; }
+        window.location.href = '/terminal?path=' + encodeURIComponent(path);
+    }
+
+    loadDraft();
+    </script>
+{% endblock %}

@@ -5,14 +5,17 @@ A web interface for building custom OpenWrt firmware images.
 ## Features
 
 - **Repository management** — Clone and sync OpenWrt source repositories and branches locally.
+- **Guided workflow UI** — A six-step builder (Source → Customize → Prepare → Feeds → Configure → Build) with live step status, a selection summary, and server-side workflow detection, so you can leave and resume at any time.
 - **Cherry-pick builds** — Optionally apply commits from a second repository on top of the main source (enabled by default).
-- **Feeds update/install** — Run `./scripts/feeds update -a` and `./scripts/feeds install -a` on the prepared source.
+- **Feeds update/install** — Run `./scripts/feeds update -a` and `./scripts/feeds install -a` on the prepared source, with live output in the browser.
 - **Target/package discovery** — Discover targets, subtargets, device profiles, and packages from the prepared `repos_final` source tree.
-- **Menuconfig package picker** — Browse packages grouped by category (network, libs, utils, kernel, etc.), toggle selections, and persist them to your build draft.
+- **Interactive menuconfig** — Open a real PTY terminal running `make menuconfig` on the prepared source; saved `.config` selections are reused by the build.
 - **Real-time build streaming** — Build OpenWrt images with `make -j<N>` and stream build output live via WebSocket.
 - **Artifact download** — Download built firmware images from the UI.
-- **Cache management** — Clear build caches or start a fresh build from scratch.
-- **Build history** — Track past builds with status, config, and artifacts.
+- **Server files page** — Lists cached repos, prepared sources and every stored artifact with size/date, per-file download links, prepared `.config` downloads, and a “download all as .zip” bundle.
+- **Unified light/dark theme** — One navbar and one theme switch on every page (`owb-theme`, honours `prefers-color-scheme`).
+- **Cache management** — Clear build caches, clear the prepared `repos_final` tree, or start a fresh build from scratch (build history is never touched by these actions).
+- **Build history** — Track past builds with status, config, logs, and artifacts.
 - **Firmware blobs** — Stage `.bin`/`.fw`/`.image` firmware files into `files/lib/firmware/` in the prepared source.
 - **Systemd service** — Install and run the builder as a background systemd service (`install_service.sh`).
 
@@ -26,6 +29,27 @@ python app.py
 
 Then open `http://localhost:5000` in your browser.
 
+### Offline / air-gapped use
+
+All browser assets are vendored under `webui/static/vendor/` and served by the app, so the
+web UI itself needs **no internet access**:
+
+- Bootstrap 5.3.0 (CSS + bundle)
+- Font Awesome 6.4.0 (CSS + webfonts)
+- Socket.IO client 4.7.5
+- xterm.js 5.3.0 + fit addon 0.8.0 (menuconfig terminal)
+
+There are no CDN references left in the templates or scripts. See
+`webui/static/vendor/README.md` for versions, licenses and the SHA-256 manifest.
+
+The OpenWrt build itself still needs network access for the initial `git clone`,
+`./scripts/feeds update/install`, and any package sources that are not yet in the
+build tree's `dl/` cache. Once a branch has been prepared (step 3) and its feeds
+installed (step 4), the builder reuses that prepared `repos_final` tree **and its
+local feed checkouts**, so builds no longer run a `git fetch` or `feeds update`.
+For a completely air-gapped build, populate `dl/` beforehand. “Fresh build”,
+re-syncing a repository, or preparing a new branch requires connectivity.
+
 ### As a systemd service
 
 ```bash
@@ -33,6 +57,54 @@ Then open `http://localhost:5000` in your browser.
 ```
 
 This creates a Python virtual environment, installs dependencies, and installs `openwrt-builder` as a systemd service on port 5000.
+
+## Tests
+
+The suite uses the standard library `unittest` (no pytest needed). Run each file from the
+repository root:
+
+```bash
+PYTHONPATH=. venv/bin/python tests/test_offline_assets.py
+PYTHONPATH=. venv/bin/python tests/test_ui_consistency.py
+PYTHONPATH=. venv/bin/python tests/test_files_downloads.py
+PYTHONPATH=. venv/bin/python tests/test_download_security.py
+PYTHONPATH=. venv/bin/python tests/test_kconfig_values.py
+```
+
+## Accessing the web UI over the LAN
+
+The server binds to `0.0.0.0` by default, so any machine on the same network can reach it at
+`http://<host-ip>:5000` (the startup log prints the detected LAN URLs).
+
+```bash
+# check what it is listening on
+ss -tlnp | grep 5000        # expect 0.0.0.0:5000 or *:5000
+```
+
+If LAN clients still cannot connect:
+
+```bash
+# 1) make sure the service is healthy (no crash loop)
+systemctl status openwrt-builder
+journalctl -u openwrt-builder -n 50 --no-pager
+
+# 2) open the port if a firewall is running
+sudo ufw allow 5000/tcp                        # Debian/Ubuntu
+sudo firewall-cmd --permanent --add-port=5000/tcp && sudo firewall-cmd --reload   # Fedora/RHEL
+
+# 3) confirm the bind address was not overridden to loopback
+systemctl cat openwrt-builder | grep -E 'HOST|ExecStart'
+```
+
+Override the bind address/port with environment variables or CLI flags:
+
+```bash
+HOST=0.0.0.0 PORT=8080 python app.py
+python app.py --host 0.0.0.0 --port 8080
+```
+
+`DEBUG` defaults to off. Never enable Flask debug mode (`--debug` / `DEBUG=true`) on a
+shared network: it exposes an interactive debugger.
 
 ## Project Layout
 
@@ -49,6 +121,7 @@ This creates a Python virtual environment, installs dependencies, and installs `
 | `webui/templates/` | Jinja HTML page templates |
 | `webui/static/css/` | Page-specific stylesheets |
 | `webui/static/js/` | Page-specific browser scripts |
+| `webui/static/vendor/` | Vendored Bootstrap, Font Awesome, Socket.IO and xterm assets (offline UI) |
 | `configs/` | Saved `.config` files |
 | `repos/` | Cached git repository clones |
 | `repos_final/` | Prepared merged source trees |
@@ -58,27 +131,25 @@ This creates a Python virtual environment, installs dependencies, and installs `
 
 ## Build Flow
 
-1. **Choose the source** — Enter the main repository URL and branch, then sync the main repository.
-2. **Choose the build mode** —
-   - **Cherry-pick mode** (default): Optionally sync a second repository, select its branch, and choose commits to apply.
-   - **Standard build**: Disable cherry-picks. The second repository and any saved cherry-pick settings are ignored.
-3. **Prepare `repos_final`** — Click **Prepare repos_final + apply cherry-picks** (cherry-pick mode) or **Prepare repos_final from main repo only** (standard mode). This creates the source tree used for target and package discovery.
-4. **Update feeds** — Run the feeds update/install action on the prepared source.
-5. **Configure the build** — Select the target, subtarget, and profile, then choose any additional packages using the menuconfig package picker.
-6. **Start Build** — The app reuses a matching prepared `repos_final` source and copies it into the build workspace. If there is no matching prepared source, it prepares one first. The build then applies configuration and packages and runs `make -j<N>`.
-7. **Download** — Once complete, download the built image from the UI.
+The builder is organised as six steps; each card shows a status badge that reflects what already exists on the server.
 
-The cherry-pick switch is enabled by default to preserve the existing workflow. Its setting and other form values are stored in session storage for the current tab, so they survive navigation and reloads in that tab. Closing the tab clears that draft.
+1. **Source** — Enter the main repository URL and branch, then **Sync**. The clone is cached in `repos/` and reused.
+2. **Customize** *(optional)* — Enable cherry-picks, sync a second repository, pick its branch and select commits. Leave the switch off for a standard build.
+3. **Prepare source** — Merge the main source and cherry-picks into `repos_final/`. Target discovery, menuconfig and builds all use this tree. The button text changes with cherry-pick mode.
+4. **Feeds** — Run **Update & install feeds** so package definitions (LuCI, routing, …) become available. Live output is streamed into the card.
+5. **Configure** — Pick target/subtarget/profile and packages from the prepared tree, optionally open the interactive menuconfig terminal, stage firmware blobs, or upload a custom `.config`.
+6. **Build** — Choose parallel jobs and debug verbosity, then **Start build**. The app copies the prepared source into a build workspace, configures it, runs `make -jN`, and collects the images. A download button appears when the build completes.
 
-## Menuconfig Package Picker
+Progress for the long-running prepare and feeds steps is streamed with Socket.IO, and the step badges are derived from real server state (`/api/workflow_state`), not only from the browser draft. Form values are still stored in session storage for the current tab.
 
-The menuconfig page (`/menuconfig`) lets you browse and select OpenWrt packages before building:
+## Menuconfig (terminal)
 
-- **Target/Subtarget/Profile filters** — Load available targets from `repos_final`, then narrow packages by subtarget and device profile.
-- **Category accordion** — Packages are grouped by category (network, libs, utils, kernel, boot, firmware, devel, system, etc.), each with select-all/deselect-all controls.
-- **Search** — Filter packages by name in real time.
-- **Selection persistence** — Your package choices are saved to the build draft in session storage and carried over to the builder.
-- **Save to config** — Persist selected packages to the database via the **Save to Config** button.
+`/menuconfig` opens a real terminal running `make menuconfig` inside the prepared `repos_final` tree:
+
+- **Source detection** — The path is resolved from the build draft (`/api/menuconfig/repos_final_path`); the button stays disabled until that branch has been prepared.
+- **Full curses UI** — Arrow keys navigate, space toggles, and exiting with save writes `.config` into `repos_final`.
+- **Build integration** — The build keeps those selections: when a target is selected in the form, only stale target-selection lines are reset, and all package/option choices are preserved.
+- **Safety** — The terminal is restricted to directories inside `repos_final` and only accepts the `make menuconfig` command.
 
 ## CLI Menuconfig
 
@@ -106,9 +177,16 @@ persisted when you press ``S``; quitting discards unsaved changes.
 
 ### Pages
 - `GET /` — Builder home page
-- `GET /menuconfig` — Package picker page
+- `GET /menuconfig` — Menuconfig page (opens the browser terminal)
+- `GET /terminal?path=...` — PTY-backed terminal running `make menuconfig`
 - `GET /db` — Database/build history page
-- `GET /files` — Repository, workspace, and download file listing
+- `GET /files` — Repository, workspace, prepared-source and artifact listing (with downloads)
+
+### Server files APIs
+- `GET /files/download/<session>/<filename>` — Download one artifact from `builds/<session>/`
+- `GET /files/raw/<filename>` — Download a file stored directly in `builds/`
+- `GET /files/config/<name>` — Download the saved `.config` of a prepared `repos_final` tree
+- `GET /files/download-all` — Download every artifact as a single `.zip`
 
 ### Repository APIs
 - `GET /api/repos` — List cached repositories with branches
@@ -118,12 +196,15 @@ persisted when you press ``S``; quitting discards unsaved changes.
 - `GET /api/repos/sync_status` — Check ongoing sync operations
 
 ### `repos_final` APIs
+- `GET /api/workflow_state?repo_url=...&branch=...` — Workflow summary: cache status, prepared tree, `.config`, feeds, target count, active build
 - `GET /api/repos_final/targets` — Discover targets/subtargets
 - `GET /api/repos_final/profiles` — Discover device profiles
 - `GET /api/repos_final/packages` — List packages from `repos_final`
 - `GET /api/menuconfig/packages` — List packages with current selection state
+- `GET /api/menuconfig/repos_final_path` — Resolve the prepared `repos_final` path for a repo/branch
 - `POST /api/repos_final/build` — Prepare `repos_final` standalone
 - `POST /api/repos_final/feeds` — Run feeds update/install on `repos_final`
+- `POST /api/repos_final/clear` — Delete the prepared `repos_final` tree (never touches build history)
 - `POST /api/repos_final/firmware_blob` — Stage/remove a firmware blob in `repos_final`
 
 ### Build APIs
@@ -136,6 +217,7 @@ persisted when you press ``S``; quitting discards unsaved changes.
 - `GET /api/build_queue` — Get queue status
 - `GET /api/history` — Get build history
 - `GET /api/builds` — Get all builds
+- `DELETE /api/delete_build/<session_id>` — Delete a build record, its logs, and artifacts
 - `GET /api/artifacts/<session_id>` — List build artifacts
 - `GET /api/download/<session_id>[/<filename>]` — Download a build artifact
 - `POST /api/clear_cache` — Clear build caches
@@ -154,6 +236,12 @@ persisted when you press ``S``; quitting discards unsaved changes.
 ### System APIs
 - `GET /api/sys_check` — Check host build prerequisites
 - `POST /api/delete_old_logs` — Prune old build logs
+
+### Socket.IO events
+- `build_output`, `build_status`, `build_complete` — live build progress
+- `repo_sync_progress`, `repo_sync_complete` — repository clone/fetch progress
+- `workflow_progress`, `workflow_event` — live output and status for the prepare-source and feeds tasks
+- `terminal_start`, `terminal_input`, `terminal_resize`, `terminal_output`, `terminal_closed` — interactive menuconfig terminal
 
 ## Prerequisites
 

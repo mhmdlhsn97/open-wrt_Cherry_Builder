@@ -1,4 +1,6 @@
 from dataclasses import dataclass, field
+import re
+
 DEFAULT_REPO_URL = "https://github.com/openwrt/openwrt.git"
 
 
@@ -18,6 +20,8 @@ class BuildRequest:
     firmware_blobs: tuple = ()
     jobs: int = 4
     fresh_build: bool = False
+    debug_l1: bool = False
+    debug_l2: bool = False
     config_file: str = ""
     uploaded_config_path: str = ""
     extra: dict = field(default_factory=dict)
@@ -58,6 +62,8 @@ class BuildRequest:
             firmware_blobs=tuple(firmware_blobs),
             jobs=jobs,
             fresh_build=bool(payload.get("fresh_build", False)),
+            debug_l1=bool(payload.get("debug_l1", False)),
+            debug_l2=bool(payload.get("debug_l2", False)),
             config_file=cls._clean_text(payload.get("config_file"), ""),
             uploaded_config_path=cls._clean_text(payload.get("uploaded_config_path"), ""),
         )
@@ -78,6 +84,8 @@ class BuildRequest:
             "firmware_blobs": list(self.firmware_blobs),
             "jobs": self.jobs,
             "fresh_build": self.fresh_build,
+            "debug_l1": self.debug_l1,
+            "debug_l2": self.debug_l2,
             "config_file": self.config_file,
             "uploaded_config_path": self.uploaded_config_path,
         }
@@ -93,6 +101,9 @@ class BuildRequest:
             raise ValueError("Invalid branch name")
         if self.cherry_pick_branch and not self._valid_branch(self.cherry_pick_branch):
             raise ValueError("Invalid cherry-pick branch name")
+        for commit in self.cherry_pick_commits:
+            if not self._valid_commit(commit):
+                raise ValueError(f"Invalid cherry-pick commit: {commit!r}")
 
     @staticmethod
     def _clean_text(value, default):
@@ -149,3 +160,9 @@ class BuildRequest:
             and "\r" not in value
             and ".." not in value
         )
+
+    @staticmethod
+    def _valid_commit(value):
+        if not isinstance(value, str):
+            return False
+        return re.fullmatch(r"[0-9a-fA-F]{7,64}", value.strip()) is not None

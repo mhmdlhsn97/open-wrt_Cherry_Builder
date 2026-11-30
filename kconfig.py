@@ -119,6 +119,15 @@ class KconfigParser:
         self._source_stack.clear()
         self.tree = []
         self._parse_file(entry_path, self.tree)
+        self.resolve()
+        return self.tree
+
+    def resolve(self):
+        """Evaluate visibility and resolve symbol values from the loaded .config.
+
+        Call after parsing (and after ``load_config`` if a .config is present) so
+        that ``symbol.value`` and ``symbol.visible`` reflect the real state.
+        """
         self._compute_visibility()
         return self.tree
 
@@ -154,7 +163,7 @@ class KconfigParser:
             for config_in in sorted(pkg_root.rglob("Config.in")):
                 self._parse_file(str(config_in), self.tree)
 
-        self._compute_visibility()
+        self.resolve()
         return self.flatten(self.tree)
 
     def load_config(self, config_path):
@@ -513,42 +522,46 @@ class KconfigParser:
     # Visibility / dependency evaluation
     # ------------------------------------------------------------------
     def _compute_visibility(self):
-        """Evaluate depends_on expressions for all symbols, menus, comments."""
-        changed = True
-        while changed:
-            changed = False
-            self._eval_visibility(self.tree, changed)
-        # Also set default values from .config
+        """Apply configured values, then evaluate depends_on expressions."""
+        # Values must be resolved before evaluating dependencies, otherwise a
+        # symbol that depends on a value from .config would always be hidden.
         for sym in self.symbols.values():
-            if sym.name in self._config_values:
+            if sym.user_value is not None:
+                sym.value = sym.user_value
+            elif sym.name in self._config_values:
                 sym.value = self._config_values[sym.name]
             elif sym.default:
                 sym.value = sym.default[0]
 
-    def _eval_visibility(self, nodes, changed_flag):
+        changed = True
+        while changed:
+            changed = self._eval_visibility(self.tree, False)
+
+    def _eval_visibility(self, nodes, changed):
         for node in nodes:
             if isinstance(node, KconfigMenu):
                 old = node.visible
                 node.visible = self._eval_expr(node.depends_on)
                 if node.visible != old:
-                    changed_flag = True
-                self._eval_visibility(node.children, changed_flag)
+                    changed = True
+                changed = self._eval_visibility(node.children, changed)
             elif isinstance(node, KconfigComment):
                 old = node.visible
                 node.visible = self._eval_expr(node.depends_on)
                 if node.visible != old:
-                    changed_flag = True
+                    changed = True
             elif isinstance(node, KconfigChoice):
                 old = node.visible
                 node.visible = self._eval_expr(node.depends_on)
                 if node.visible != old:
-                    changed_flag = True
-                self._eval_visibility(node.children, changed_flag)
+                    changed = True
+                changed = self._eval_visibility(node.children, changed)
             elif isinstance(node, KconfigSymbol):
                 old = node.visible
                 node.visible = self._eval_expr(node.depends_on)
                 if node.visible != old:
-                    changed_flag = True
+                    changed = True
+        return changed
 
     def _eval_expr(self, expr):
         """Evaluate a Kconfig dependency expression against current symbol values."""
