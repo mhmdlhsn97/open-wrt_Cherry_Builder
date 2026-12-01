@@ -127,6 +127,12 @@ def init_db(active_statuses):
         )
 
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_logs_session_id ON logs(session_id)")
+
+    # Older databases predate the subtarget column; add it in place.
+    cursor.execute("PRAGMA table_info(builds)")
+    build_columns = {row[1] for row in cursor.fetchall()}
+    if 'subtarget' not in build_columns:
+        cursor.execute("ALTER TABLE builds ADD COLUMN subtarget TEXT DEFAULT ''")
     cursor.execute(
         """CREATE TABLE IF NOT EXISTS cherry_picks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,11 +171,15 @@ def init_db(active_statuses):
             (column, now_iso),
         )
 
-    placeholders = ",".join("?" for _ in active_statuses)
+    # A service restart kills child processes, so anything left active/queued in
+    # the database is stale. Mark it stopped instead of showing a build that can
+    # never finish.
+    stale_statuses = tuple(dict.fromkeys([*active_statuses, 'queued', 'pending']))
+    placeholders = ",".join("?" for _ in stale_statuses)
     cursor.execute(
         f"UPDATE builds SET status = 'stopped', end_time = COALESCE(end_time, ?) "
         f"WHERE status IN ({placeholders})",
-        (now_iso, *active_statuses),
+        (now_iso, *stale_statuses),
     )
 
     conn.commit()

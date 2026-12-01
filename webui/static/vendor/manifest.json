@@ -1,0 +1,95 @@
+{
+  "generated_by": "vendor_assets",
+  "files": [
+    {
+      "path": "bootstrap/5.3.0/bootstrap.bundle.min.js",
+      "size": 80373,
+      "sha256": "ee75315629808505fdd0a6f8751debfd2c0588836f0077816f9ea17b9d478c0d",
+      "source": "https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"
+    },
+    {
+      "path": "bootstrap/5.3.0/bootstrap.min.css",
+      "size": 232869,
+      "sha256": "c6e9088a8d5ab202745f06f5579795b6e8d3d7505a39049e6a620a6ac995da9b",
+      "source": "https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css"
+    },
+    {
+      "path": "fontawesome/6.4.0/css/all.min.css",
+      "size": 102025,
+      "sha256": "1edb1725a9ea8ca4dcf2f5508cee183218aa1685e47c1b23056717f754f58ebf",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-brands-400.ttf",
+      "size": 187208,
+      "sha256": "20c4a58bc9d1d69e935d06f1528923646a715be5e218665655cade8f5f1b8c00",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-brands-400.ttf"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-brands-400.woff2",
+      "size": 108020,
+      "sha256": "748332090c4b8e20f95d0ff59f0be20fa9c889359d3b36d4b886d73376054207",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-brands-400.woff2"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-regular-400.ttf",
+      "size": 63952,
+      "sha256": "528d022dce6725f8a0811fd91d8e6513445c81ef33353a5c3234eab932551abf",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-regular-400.ttf"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-regular-400.woff2",
+      "size": 24948,
+      "sha256": "8e7e5ea1b15f62ab14dbd41768e8fbcd21cc859a4ea5da812457ee714299fb35",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-regular-400.woff2"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-solid-900.ttf",
+      "size": 394628,
+      "sha256": "67a65763c7f80903d81603bbeb9049fc2bf28508479b83ed011fe24c71fa950a",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-solid-900.ttf"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-solid-900.woff2",
+      "size": 150124,
+      "sha256": "7152a6933ee3d690ec2af3d09da9d701723d16aa3410a6d80f28ff8866f3b880",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-solid-900.woff2"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-v4compatibility.ttf",
+      "size": 10172,
+      "sha256": "0515a423f828ce4e6accf92a2ea0b03d19d31cc86d9af0373291e1fd4db5f348",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-v4compatibility.ttf"
+    },
+    {
+      "path": "fontawesome/6.4.0/webfonts/fa-v4compatibility.woff2",
+      "size": 4564,
+      "sha256": "694a17c3d9d6c05f8aac63c544615552a4b220e9a4de863d87341a6bcfc1bc8d",
+      "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/webfonts/fa-v4compatibility.woff2"
+    },
+    {
+      "path": "socket.io/4.7.5/socket.io.min.js",
+      "size": 49952,
+      "sha256": "d32640d8e45c0b3fd1643a47276e0b3c769432f1b7ef7178c7b47346651730e7",
+      "source": "https://cdn.socket.io/4.7.5/socket.io.min.js"
+    },
+    {
+      "path": "xterm/5.3.0/xterm.css",
+      "size": 5383,
+      "sha256": "832f3f2c603b43ad4351ff04970150cc7a873014276db126a6065c6dd81e4872",
+      "source": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css"
+    },
+    {
+      "path": "xterm/5.3.0/xterm.js",
+      "size": 283371,
+      "sha256": "07391aefa8d9c04855b7f2e54b47b4a8cc3baf219ad69e6a7f11727a8869841a",
+      "source": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"
+    },
+    {
+      "path": "xterm-addon-fit/0.8.0/xterm-addon-fit.js",
+      "size": 1460,
+      "sha256": "3e9ae6f6965ee1269d5574b905cf1bf559c2f44c784255b0034a71387e7719c9",
+      "source": "https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"
+    }
+  ]
+}

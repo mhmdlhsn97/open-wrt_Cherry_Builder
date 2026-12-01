@@ -1,137 +1,154 @@
-// --- Dynamic Target / Subtarget / Profile discovery ---
+// --- Target / subtarget / profile discovery from the prepared repos_final tree ---
 
-        async function refreshTargets() {
-            const btn = event ? event.currentTarget : null;
-            try {
-                const params = new URLSearchParams({
-                    repo_url: getInputValue('repo_url'),
-                    branch: getInputValue('branch'),
-                });
-                const res = await fetch(`/api/repos_final/targets?${params}`);
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Failed to load repos_final targets');
-                const targets = data.targets || {};
-                const sel = document.getElementById('input_target');
-                const subtargetSel = document.getElementById('input_subtarget');
-                const profileSel = document.getElementById('input_profile');
-                const countEl = document.getElementById('count_target');
+let targetMap = {};
+let targetOptions = [];
+let subtargetOptions = [];
+let profileOptions = [];
 
-                sel.innerHTML = '<option value="">Select target...</option>';
-                Object.keys(targets).forEach(t => {
-                    sel.innerHTML += `<option value="${escapeAttr(t)}">${escapeHtml(t)}</option>`;
-                });
-                origTargetHtml = sel.innerHTML;
-                if (countEl) countEl.textContent = String(Object.keys(targets).length);
+function fillSelect(select, options, placeholder, selected) {
+    if (!select) return;
+    let html = `<option value="">${escapeHtml(placeholder)}</option>`;
+    html += options.map(option =>
+        `<option value="${escapeAttr(option)}">${escapeHtml(option)}</option>`
+    ).join('');
+    select.innerHTML = html;
+    if (selected && options.includes(selected)) select.value = selected;
+}
 
-                // Reset subtarget/profile
-                subtargetSel.innerHTML = '<option value="">Select subtarget...</option>';
-                subtargetSel.disabled = true;
-                profileSel.innerHTML = '<option value="">Select profile...</option>';
-                profileSel.disabled = true;
-                document.getElementById('count_subtarget').textContent = '0';
-                document.getElementById('count_profile').textContent = '0';
+function renderTargetSelect(filter = '') {
+    const select = document.getElementById('input_target');
+    if (!select) return;
+    const current = select.value;
+    const query = (filter || '').trim().toLowerCase();
+    const matches = targetOptions.filter(t => !query || t.toLowerCase().includes(query));
+    // Keep the current choice visible even when it does not match the filter.
+    if (current && targetOptions.includes(current) && !matches.includes(current)) matches.unshift(current);
+    fillSelect(select, matches, targetOptions.length ? 'Select target…' : 'No targets available', current);
 
-                // Restore last selected target if present
-                const lastTarget = document.getElementById('input_target').getAttribute('data-last-target') || '';
-                if (lastTarget && targets[lastTarget]) {
-                    sel.value = lastTarget;
-                    loadSubtargets();
-                }
-            } catch (err) {
-                console.error('Failed to refresh targets:', err);
-                document.getElementById('input_target').innerHTML = '<option value="">Select target...</option>';
-                document.getElementById('input_subtarget').innerHTML = '<option value="">Select subtarget...</option>';
-                document.getElementById('input_profile').innerHTML = '<option value="">Select profile...</option>';
-                appendOutput(`ERROR loading targets: ${err.message}`);
-            }
+    const search = document.getElementById('search_target');
+    if (search) search.disabled = targetOptions.length === 0;
+    const count = document.getElementById('count_target');
+    if (count) count.textContent = String(targetOptions.length);
+}
+
+function renderSubtargetSelect(filter = '') {
+    const select = document.getElementById('input_subtarget');
+    if (!select) return;
+    const current = select.value;
+    const query = (filter || '').trim().toLowerCase();
+    const matches = subtargetOptions.filter(t => !query || t.toLowerCase().includes(query));
+    if (current && subtargetOptions.includes(current) && !matches.includes(current)) matches.unshift(current);
+    fillSelect(select, matches, subtargetOptions.length ? 'Select subtarget…' : 'No subtargets', current);
+
+    select.disabled = subtargetOptions.length === 0;
+    const search = document.getElementById('search_subtarget');
+    if (search) {
+        search.disabled = subtargetOptions.length === 0;
+        if (search.disabled) search.value = '';
+    }
+    const count = document.getElementById('count_subtarget');
+    if (count) count.textContent = String(subtargetOptions.length);
+}
+
+function renderProfileSelect(filter = '') {
+    const select = document.getElementById('input_profile');
+    if (!select) return;
+    const current = select.value;
+    const query = (filter || '').trim().toLowerCase();
+    const matches = profileOptions.filter(p => !query || p.toLowerCase().includes(query));
+    if (current && profileOptions.includes(current) && !matches.includes(current)) matches.unshift(current);
+    fillSelect(select, matches, profileOptions.length ? 'Select profile…' : 'No profiles', current);
+
+    select.disabled = profileOptions.length === 0;
+    const search = document.getElementById('search_profile');
+    if (search) {
+        search.disabled = profileOptions.length === 0;
+        if (search.disabled) search.value = '';
+    }
+    const count = document.getElementById('count_profile');
+    if (count) count.textContent = String(profileOptions.length);
+}
+
+async function refreshTargets() {
+    const select = document.getElementById('input_target');
+    const previousTarget = select ? select.value : '';
+    const previousSubtarget = document.getElementById('input_subtarget')?.value || '';
+    const previousProfile = document.getElementById('input_profile')?.value || '';
+
+    const params = new URLSearchParams({
+        repo_url: getInputValue('repo_url'),
+        branch: getInputValue('branch'),
+    });
+
+    try {
+        const res = await fetch(`/api/repos_final/targets?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load targets');
+        targetMap = data.targets || {};
+        targetOptions = Object.keys(targetMap).sort((a, b) => a.localeCompare(b));
+    } catch (err) {
+        console.warn('Could not load targets:', err.message);
+        targetMap = {};
+        targetOptions = [];
+    }
+
+    subtargetOptions = [];
+    profileOptions = [];
+    renderTargetSelect('');
+    renderSubtargetSelect('');
+    renderProfileSelect('');
+
+    if (previousTarget && targetOptions.includes(previousTarget)) {
+        select.value = previousTarget;
+        await loadSubtargets(previousSubtarget);
+        if (previousSubtarget && subtargetOptions.includes(previousSubtarget)) {
+            await loadProfiles(previousProfile);
         }
+    }
+    if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
+}
 
-        async function loadSubtargets() {
-            const sel = document.getElementById('input_target');
-            const target = sel.value;
-            const subtargetSel = document.getElementById('input_subtarget');
-            const profileSel = document.getElementById('input_profile');
-            const countEl = document.getElementById('count_subtarget');
+async function loadSubtargets(wantedSubtarget = '') {
+    const targetSelect = document.getElementById('input_target');
+    const target = targetSelect ? targetSelect.value : '';
+    subtargetOptions = target ? [...(targetMap[target] || [])].sort((a, b) => a.localeCompare(b)) : [];
+    profileOptions = [];
+    renderSubtargetSelect('');
+    renderProfileSelect('');
 
-            subtargetSel.disabled = !target;
-            profileSel.disabled = true;
-            subtargetSel.innerHTML = '<option value="">Select subtarget...</option>';
-            profileSel.innerHTML = '<option value="">Select profile...</option>';
-            document.getElementById('count_profile').textContent = '0';
-            sel.setAttribute('data-last-target', target || '');
+    if (wantedSubtarget && subtargetOptions.includes(wantedSubtarget)) {
+        document.getElementById('input_subtarget').value = wantedSubtarget;
+        await loadProfiles();
+    }
+    if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
+}
 
-            if (!target) {
-                if (countEl) countEl.textContent = '0';
-                return;
-            }
+async function loadProfiles(wantedProfile = '') {
+    const target = document.getElementById('input_target')?.value || '';
+    const subtarget = document.getElementById('input_subtarget')?.value || '';
+    profileOptions = [];
 
-            try {
-                const params = new URLSearchParams({
-                    repo_url: getInputValue('repo_url'),
-                    branch: getInputValue('branch'),
-                });
-                const tRes = await fetch(`/api/repos_final/targets?${params}`);
-                const tData = await tRes.json();
-                if (!tRes.ok) throw new Error(tData.error || 'Failed to load repos_final targets');
-                const subtargets = (tData.targets[target] || []);
-                let html = '<option value="">Select subtarget...</option>';
-                subtargets.forEach(st => {
-                    html += `<option value="${escapeAttr(st)}">${escapeHtml(st)}</option>`;
-                });
-                subtargetSel.innerHTML = html;
-                origSubtargetHtml = html;
-                if (countEl) countEl.textContent = String(subtargets.length);
-                subtargetSel.disabled = subtargets.length === 0;
-                document.getElementById('search_subtarget').disabled = subtargets.length === 0;
-                if (subtargets.length === 0) {
-                    document.getElementById('search_subtarget').value = '';
-                }
-            } catch (err) {
-                console.error('Failed to load subtargets:', err);
-            }
+    if (target) {
+        const params = new URLSearchParams({
+            repo_url: getInputValue('repo_url'),
+            branch: getInputValue('branch'),
+            target: target,
+            subtarget: subtarget,
+        });
+        try {
+            const res = await fetch(`/api/repos_final/profiles?${params.toString()}`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to load profiles');
+            profileOptions = (data.profiles || []).slice().sort((a, b) => a.localeCompare(b));
+        } catch (err) {
+            console.warn('Could not load profiles:', err.message);
+            profileOptions = [];
         }
+    }
 
-        async function loadProfiles() {
-            const targetSel = document.getElementById('input_target');
-            const subtargetSel = document.getElementById('input_subtarget');
-            const profileSel = document.getElementById('input_profile');
-            const countEl = document.getElementById('count_profile');
-
-            const target = targetSel.value;
-            const subtarget = subtargetSel.value || undefined;
-
-            profileSel.disabled = !target;
-            profileSel.innerHTML = '<option value="">Select profile...</option>';
-
-            if (!target) {
-                if (countEl) countEl.textContent = '0';
-                return;
-            }
-
-            try {
-                const params = new URLSearchParams({
-                    repo_url: getInputValue('repo_url'),
-                    branch: getInputValue('branch'),
-                    target,
-                    subtarget: subtarget || '',
-                });
-                const res = await fetch(`/api/repos_final/profiles?${params}`);
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Failed to load repos_final profiles');
-                const profiles = data.profiles || [];
-                let html = '<option value="">Select profile...</option>';
-                profiles.forEach(p => {
-                    html += `<option value="${escapeAttr(p)}">${escapeHtml(p)}</option>`;
-                });
-                profileSel.innerHTML = html;
-                origProfileHtml = html;
-                if (countEl) countEl.textContent = String(profiles.length);
-                profileSel.disabled = profiles.length === 0;
-                document.getElementById('search_profile').disabled = profiles.length === 0;
-                if (profiles.length === 0) {
-                    document.getElementById('search_profile').value = '';
-                }
-            } catch (err) {
-                console.error('Failed to load profiles:', err);
-            }
-        }
+    renderProfileSelect('');
+    if (wantedProfile && profileOptions.includes(wantedProfile)) {
+        document.getElementById('input_profile').value = wantedProfile;
+    }
+    if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
+}

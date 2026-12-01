@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}Terminal - Menuconfig - OpenWrt Builder{% endblock %}
+{% block head %}
+    <script src="{{ url_for('static', filename='vendor/socket.io/4.7.5/socket.io.min.js') }}"></script>
+    <link href="{{ url_for('static', filename='vendor/xterm/5.3.0/xterm.css') }}" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/menuconfig.css') }}">
+    <style>
+        #terminal { height: calc(100vh - 140px); width: 100%; }
+        .terminal-toolbar { background: var(--mc-header-bg, #e9ecef); border-bottom: 1px solid var(--mc-border, #dee2e6); }
+        [data-bs-theme="dark"] .terminal-toolbar { background: #334155; border-bottom-color: #334155; }
+    </style>
+{% endblock %}
+{% block nav_right %}
+    <span class="navbar-text fw-semibold"><i class="fas fa-terminal me-1"></i>Terminal</span>
+    <a href="/menuconfig" class="btn btn-sm btn-outline-light"><i class="fas fa-arrow-left me-1"></i>Menuconfig</a>
+    <a href="/" class="btn btn-sm btn-outline-light"><i class="fas fa-hammer me-1"></i>Back to Builder</a>
+{% endblock %}
+{% block content %}
+    <div class="container-fluid p-0">
+        <div class="terminal-toolbar py-2 px-3">
+            <div class="row g-2 align-items-center">
+                <div class="col-md-6">
+                    <small class="text-muted"><i class="fas fa-folder me-1"></i><span id="termPath"></span></small>
+                </div>
+                <div class="col-md-6 d-flex justify-content-end gap-2">
+                    <div class="d-flex align-items-center gap-2">
+                        <label class="form-label mb-0 small text-muted">Size</label>
+                        <select class="form-select form-select-sm" id="termFontSize" onchange="setTermFontSize(this.value)">
+                            <option value="10">10px</option>
+                            <option value="12" selected>12px</option>
+                            <option value="14">14px</option>
+                            <option value="16">16px</option>
+                            <option value="18">18px</option>
+                            <option value="20">20px</option>
+                        </select>
+                        <select class="form-select form-select-sm" id="termDim" onchange="setTermDim(this.value, false)">
+                            <option value="80x24">80&times;24</option>
+                            <option value="120x30" selected>120&times;30</option>
+                            <option value="160x40">160&times;40</option>
+                            <option value="200x50">200&times;50</option>
+                            <option value="custom">Custom&hellip;</option>
+                        </select>
+                        <input type="text" class="form-control form-control-sm" id="termDimCustom" placeholder="cols&times;rows" style="width:85px;" disabled
+                               onchange="setTermDim('custom', true)">
+                    </div>
+                    <button class="btn btn-outline-secondary btn-sm" onclick="resetTerminal()"><i class="fas fa-redo me-1"></i>Reset</button>
+                    <button class="btn btn-primary btn-sm" onclick="sendCtrlC()"><i class="fas fa-stop me-1"></i>Ctrl+C</button>
+                </div>
+            </div>
+        </div>
+        <div id="terminal"></div>
+    </div>
+
+{% endblock %}
+{% block scripts %}
+    <script src="{{ url_for('static', filename='vendor/xterm/5.3.0/xterm.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/xterm-addon-fit/0.8.0/xterm-addon-fit.js') }}"></script>
+    <script>
+    'use strict';
+
+    let term = null;
+    let fitAddon = null;
+    let socket = null;
+
+    const pathParam = new URLSearchParams(window.location.search).get('path') || '';
+
+    function escapeHtml(s) {
+        return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function onScreenError(msg) {
+        try {
+            const box = document.createElement('div');
+            box.className = 'p-3 mb-3 bg-danger bg-opacity-10 border border-danger rounded';
+            box.innerHTML = '<i class="fas fa-exclamation-circle me-2"></i><strong>Terminal error:</strong> '
+                + escapeHtml(msg)
+                + ' <button class="btn btn-sm btn-danger float-end" data-dismiss="1">\u2715</button>';
+            box.querySelector('[data-dismiss]').addEventListener('click', () => box.remove());
+            document.body.prepend(box);
+        } catch (e) { /* ignore */ }
+    }
+
+    function notifyResize() {
+        if (!term || !socket || !socket.connected) return;
+        socket.emit('terminal_resize', { cols: term.cols, rows: term.rows });
+    }
+
+    function fitTerm() {
+        if (!term) return;
+        try {
+            if (fitAddon) fitAddon.fit();
+            else if (typeof term.fit === 'function') term.fit();
+        } catch (e) { /* ignore */ }
+        notifyResize();
+    }
+
+    function applyTermTheme() {
+        if (!term) return;
+        const dark = window.owbTheme ? window.owbTheme.getMode() === 'dark' : true;
+        term.options.theme = dark
+            ? { background: '#0f172a', foreground: '#e2e8f0', cursor: '#e2e8f0' }
+            : { background: '#ffffff', foreground: '#1f2937', cursor: '#1f2937' };
+    }
+
+    document.addEventListener('owb:themechange', () => {
+        applyTermTheme();
+        fitTerm();
+    });
+
+    function setTermFontSize(size) {
+        const px = parseInt(size, 10) || 12;
+        if (term) term.options.fontSize = px;
+        const sel = document.getElementById('termFontSize');
+        if (sel) sel.value = String(px);
+        try { localStorage.setItem('owb_term_font', String(px)); } catch (e) { /* ignore */ }
+        fitTerm();
+    }
+
+    function setTermDim(spec, fromUser) {
+        if (!term) return;
+        const custom = document.getElementById('termDimCustom');
+        let cols = term.cols;
+        let rows = term.rows;
+        if (spec === 'custom') {
+            custom.disabled = false;
+            custom.focus();
+            const match = String(custom.value || '').match(/^(\d+)\s*[x\u00d7]\s*(\d+)$/i);
+            if (!match) return;
+            cols = parseInt(match[1], 10);
+            rows = parseInt(match[2], 10);
+        } else {
+            const match = String(spec || '').match(/^(\d+)x(\d+)$/);
+            if (!match) return;
+            cols = parseInt(match[1], 10);
+            rows = parseInt(match[2], 10);
+            custom.disabled = true;
+            custom.value = '';
+            if (document.getElementById('termDim')) {
+                document.getElementById('termDim').value = spec;
+            }
+        }
+        cols = Math.max(20, Math.min(400, cols));
+        rows = Math.max(5, Math.min(200, rows));
+        try { term.resize(cols, rows); } catch (e) { return; }
+        if (socket && socket.connected) socket.emit('terminal_resize', { cols: cols, rows: rows });
+        try { localStorage.setItem('owb_term_dim', cols + 'x' + rows); } catch (e) { /* ignore */ }
+    }
+
+    function sendCtrlC() {
+        if (socket) socket.emit('terminal_input', { data: '\x03' });
+    }
+
+    function resetTerminal() {
+        if (term) term.reset();
+    }
+
+    (function initTerminal() {
+        document.getElementById('termPath').textContent = pathParam || '(none)';
+
+        if (typeof io === 'undefined') {
+            onScreenError('socket.io-client failed to load (offline or CDN blocked).');
+            return;
+        }
+        if (typeof Terminal === 'undefined') {
+            onScreenError('xterm.js failed to load (offline or CDN blocked).');
+            return;
+        }
+
+        term = new Terminal({
+            cursorBlink: true,
+            fontSize: 13,
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            theme: { background: '#0f172a' }
+        });
+        if (typeof FitAddon !== 'undefined') {
+            fitAddon = new FitAddon.FitAddon();
+            term.loadAddon(fitAddon);
+        }
+        term.open(document.getElementById('terminal'));
+        fitTerm();
+        applyTermTheme();
+
+        try {
+            const savedFont = localStorage.getItem('owb_term_font');
+            if (savedFont) setTermFontSize(savedFont);
+        } catch (e) { /* ignore */ }
+
+        socket = io(window.location.origin, {
+            transports: ['websocket', 'polling'],
+            reconnection: true,
+            reconnectionAttempts: 10,
+            reconnectionDelay: 1000,
+            timeout: 10000
+        });
+
+        term.write('\r\n\x1b[1;36mTerminal ready. Connecting...\x1b[0m\r\n');
+
+        socket.on('connect', () => {
+            term.write('\r\n\x1b[1;32m\u25cf Connected to terminal server\x1b[0m\r\n');
+            if (!pathParam) {
+                term.write('\x1b[1;33m\u26a0 No repos_final path provided.\x1b[0m\r\n');
+                return;
+            }
+            socket.emit('terminal_start', { cwd: pathParam, cmd: 'make menuconfig' });
+        });
+
+        socket.on('terminal_started', () => {
+            term.write('\x1b[1;32m\u2713 make menuconfig started\x1b[0m\r\n');
+            notifyResize();
+            try {
+                const savedDim = localStorage.getItem('owb_term_dim');
+                if (savedDim && savedDim !== term.cols + 'x' + term.rows) setTermDim(savedDim, false);
+            } catch (e) { /* ignore */ }
+        });
+
+        socket.on('terminal_output', (data) => {
+            if (data && typeof data.data === 'string') term.write(data.data);
+        });
+
+        socket.on('terminal_closed', () => {
+            term.write('\r\n\x1b[1;33mTerminal session closed.\x1b[0m\r\n');
+        });
+
+        socket.on('connect_error', (err) => {
+            term.write('\r\n\x1b[1;31m\u2717 Socket connect error: '
+                + (err && err.message ? err.message : String(err)) + '\x1b[0m\r\n');
+        });
+
+        socket.on('disconnect', (reason) => {
+            term.write('\r\n\x1b[1;31m\u2717 Disconnected (' + reason + ')\x1b[0m\r\n');
+        });
+
+        term.onData((data) => {
+            if (socket) socket.emit('terminal_input', { data: data });
+        });
+
+        window.addEventListener('resize', fitTerm);
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(fitTerm).observe(document.body);
+        }
+    })();
+    </script>
+{% endblock %}

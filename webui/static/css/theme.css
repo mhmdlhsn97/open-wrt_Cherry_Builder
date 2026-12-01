@@ -1,0 +1,152 @@
+/* Shared design tokens + chrome for every page.
+   Bootstrap 5.3's native data-bs-theme handles most components; these tokens
+   keep our custom surfaces (page background, cards, code blocks) consistent. */
+
+:root {
+    --owb-bg: #f3f6fb;
+    --owb-surface: #ffffff;
+    --owb-surface-alt: #f8fafc;
+    --owb-ink: #1f2937;
+    --owb-muted: #6b7280;
+    --owb-border: #e5e7eb;
+    --owb-brand: #2563eb;
+    --owb-brand-dark: #1e40af;
+    --owb-code-bg: #f1f5f9;
+    --owb-navbar: #0f172a;
+    --owb-navbar-link: #cbd5e1;
+}
+
+[data-bs-theme="dark"] {
+    --owb-bg: #0b1220;
+    --owb-surface: #1e293b;
+    --owb-surface-alt: #172033;
+    --owb-ink: #e2e8f0;
+    --owb-muted: #94a3b8;
+    --owb-border: #334155;
+    --owb-brand: #60a5fa;
+    --owb-brand-dark: #93c5fd;
+    --owb-code-bg: #0f172a;
+    --owb-navbar: #0f172a;
+    --owb-navbar-link: #cbd5e1;
+}
+
+body {
+    background: var(--owb-bg);
+    color: var(--owb-ink);
+    min-height: 100vh;
+}
+
+/* ---------- Shared navbar ---------- */
+.app-navbar { background: var(--owb-navbar); }
+.app-navbar .navbar-brand { color: #fff; }
+.app-navbar .nav-link {
+    color: var(--owb-navbar-link);
+    border-radius: 0.5rem;
+    padding: 0.35rem 0.7rem;
+}
+.app-navbar .nav-link:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+.app-navbar .nav-link.active { color: #fff; background: rgba(37, 99, 235, 0.35); }
+.app-navbar .navbar-text { color: var(--owb-navbar-link); }
+.app-navbar .navbar-toggler { border-color: rgba(255, 255, 255, 0.25); }
+.app-navbar .navbar-toggler:focus { box-shadow: 0 0 0 0.2rem rgba(255, 255, 255, 0.15); }
+
+.theme-toggle .theme-label { display: inline; }
+@media (max-width: 575.98px) {
+    .theme-toggle .theme-label { display: none; }
+}
+
+/* ---------- Shared surfaces ---------- */
+.card {
+    background-color: var(--owb-surface);
+    border-color: var(--owb-border);
+    color: var(--owb-ink);
+}
+.card-header,
+.card-footer {
+    background-color: var(--owb-surface-alt);
+    border-color: var(--owb-border);
+    color: var(--owb-ink);
+}
+.list-group-item {
+    background-color: var(--owb-surface);
+    border-color: var(--owb-border);
+    color: var(--owb-ink);
+}
+.modal-content,
+.dropdown-menu {
+    background-color: var(--owb-surface);
+    border-color: var(--owb-border);
+    color: var(--owb-ink);
+}
+.dropdown-item { color: var(--owb-ink); }
+.dropdown-item:hover,
+.dropdown-item:focus { background-color: var(--owb-surface-alt); color: var(--owb-ink); }
+.modal-header,
+.modal-footer { border-color: var(--owb-border); }
+
+pre { background: var(--owb-code-bg); }
+
+.text-muted { color: var(--owb-muted) !important; }
+hr { border-color: var(--owb-border); opacity: 1; }
+
+/* ---------- Additional palettes (ride on top of data-bs-theme) ---------- */
+[data-owb-theme="sepia"] {
+    --owb-bg: #f4ecdf;
+    --owb-surface: #fffaf1;
+    --owb-surface-alt: #efe4d2;
+    --owb-ink: #3b3226;
+    --owb-muted: #7a6a55;
+    --owb-border: #ded0ba;
+    --owb-brand: #9a5b1f;
+    --owb-brand-dark: #7a4415;
+    --owb-code-bg: #efe4d2;
+    --owb-navbar: #2f2a22;
+    --owb-navbar-link: #e8dcc7;
+}
+
+[data-owb-theme="midnight"] {
+    --owb-bg: #070b16;
+    --owb-surface: #101a30;
+    --owb-surface-alt: #0c1425;
+    --owb-ink: #dbe6ff;
+    --owb-muted: #93a4c8;
+    --owb-border: #22304f;
+    --owb-brand: #7aa2ff;
+    --owb-brand-dark: #a9c2ff;
+    --owb-code-bg: #070b16;
+    --owb-navbar: #04070f;
+    --owb-navbar-link: #b9c8e8;
+}
+
+/* Themed panel for inline panels such as the cherry-pick commit browser. */
+.ref-panel {
+    background: var(--owb-surface-alt);
+    border-color: var(--owb-border) !important;
+    color: var(--owb-ink);
+}
+
+/* Bootstrap has no min-width:0 utility; needed for flex truncation. */
+.min-w-0 { min-width: 0; }
+
+/* ---------- Theme picker ---------- */
+.theme-menu .dropdown-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+}
+.theme-menu .dropdown-item .theme-check { margin-left: auto; }
+.theme-menu .dropdown-item.active,
+.theme-menu .dropdown-item:active {
+    background: var(--owb-surface-alt);
+    color: var(--owb-ink);
+    font-weight: 600;
+}
+
+/* Pages that still mark card headers with bg-white should follow the theme. */
+[data-bs-theme="dark"] .bg-white {
+    background-color: var(--owb-surface) !important;
+    color: var(--owb-ink);
+}
+
+/* Tables inside cards follow the theme without forcing table-dark. */
+.table > :not(caption) > * > * { border-color: var(--owb-border); }

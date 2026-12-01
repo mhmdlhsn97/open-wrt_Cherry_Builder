@@ -1,0 +1,76 @@
+/* Layout for the Kconfig web editor (tree widgets come from menuconfig.css). */
+
+.sticky-toolbar {
+    position: sticky;
+    top: 4.25rem;
+    z-index: 1020;
+}
+
+#editorTree {
+    max-height: calc(100vh - 320px);
+    min-height: 320px;
+    overflow: auto;
+    padding-right: 0.25rem;
+}
+
+.help-pane {
+    position: sticky;
+    top: 9.5rem;
+}
+
+.help-pane .card-body {
+    max-height: calc(100vh - 400px);
+    overflow: auto;
+}
+
+.kconfig-help-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--owb-code-bg);
+    border-radius: 0.4rem;
+    padding: 0.6rem 0.75rem;
+    font-size: 0.8rem;
+    margin: 0;
+}
+
+.kconfig-value-select {
+    width: 4.6rem;
+    flex: 0 0 auto;
+    padding-top: 0.1rem;
+    padding-bottom: 0.1rem;
+}
+
+.kconfig-value-input {
+    width: 12rem;
+    max-width: 45vw;
+    flex: 0 0 auto;
+}
+
+.kconfig-value-badge {
+    flex: 0 0 auto;
+    font-weight: 600;
+    min-width: 2rem;
+}
+
+.kconfig-row-selected {
+    outline: 2px solid var(--owb-brand);
+    outline-offset: -2px;
+}
+
+#editorTree .kconfig-symbol-item.kconfig-disabled .kconfig-symbol-name strong {
+    text-decoration: line-through;
+    text-decoration-color: var(--owb-muted);
+}
+
+#editorTree .kconfig-menu + .kconfig-menu {
+    margin-top: 0.25rem;
+}
+
+@media (max-width: 1199.98px) {
+    .help-pane {
+        position: static;
+    }
+    #editorTree {
+        max-height: 60vh;
+    }
+}

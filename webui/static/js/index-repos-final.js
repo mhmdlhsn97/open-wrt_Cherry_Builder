@@ -4,15 +4,17 @@
             const repoUrl = document.getElementById('mainRepoUrl').value.trim();
             const branch = document.getElementById('mainBranchInput').value.trim() || 'main';
             const fresh = document.getElementById('fresh_build')?.checked || false;
-            const cpRemote = document.getElementById('cpRepoUrl')?.value.trim() || '';
-            const cpBranch = document.getElementById('cpBranchInput')?.value.trim() || '';
+            const draftConfig = getBuildDraftValues();
+            const cherryPickSettings = getEffectiveCherryPickSettings(draftConfig);
             if (!repoUrl) {
-                appendOutput('Enter Main Repository URL first.');
+                appendOutput('Enter the main repository URL first.');
                 return;
             }
-            clearBuildWorkflowStatus();
+
             const statusEl = document.getElementById('reposFinalStatus');
-            statusEl.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Building repos_final...</span>';
+            if (typeof setWorkflowTaskRunning === 'function') setWorkflowTaskRunning('prepare', true);
+            statusEl.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Preparing the source tree…</span>';
+
             try {
                 const res = await fetch('/api/repos_final/build', {
                     method: 'POST',
@@ -21,47 +23,89 @@
                         repo_url: repoUrl,
                         branch,
                         fresh_build: fresh,
-                        cherry_pick_remote: cpRemote,
-                        cherry_pick_branch: cpBranch,
-                        cherry_pick_commits: cherryPickCommits
+                        use_cherry_picks: draftConfig.use_cherry_picks,
+                        firmware_blobs: getSelectedFirmwareBlobs(),
+                        ...cherryPickSettings,
                     })
                 });
                 const result = await res.json();
                 if (!res.ok) {
-                    statusEl.innerHTML = `<span class="text-danger">ERROR: ${result.error}</span>`;
-                    appendOutput(`repos_final build failed: ${result.error}`);
+                    statusEl.innerHTML = `<span class="text-danger"><i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(result.error || 'Failed to prepare repos_final')}</span>`;
+                    appendOutput(`repos_final build failed: ${result.error || 'unknown error'}`);
                     return;
                 }
-                statusEl.innerHTML = `<span class="text-success"><i class="fas fa-check-circle me-1"></i>repos_final ready at ${result.repos_final_path}</span>`;
+                statusEl.innerHTML = `<span class="text-success"><i class="fas fa-check-circle me-1"></i>Source prepared</span> <code>${escapeHtml(result.repos_final_path)}</code>` +
+                    (result.skipped ? ' <span class="text-muted">(already prepared — reused)</span>' : '');
+
+                const cpSummary = result.cherry_picks || {};
+                const conflictEntries = Object.entries(cpSummary.conflicts || {});
+                const skippedCommits = cpSummary.skipped || [];
+                if (conflictEntries.length) {
+                    const items = conflictEntries
+                        .map(([sha, files]) => `<li><code>${escapeHtml(sha.slice(0, 12))}</code>: ${escapeHtml((files || []).join(', '))}</li>`)
+                        .join('');
+                    statusEl.innerHTML += `<div class="small text-warning mt-1"><i class="fas fa-triangle-exclamation me-1"></i>` +
+                        `${conflictEntries.length} commit(s) had conflicts and were auto-resolved with <code>-X theirs</code>:` +
+                        `<ul class="mb-0">${items}</ul></div>`;
+                    appendOutput(`Cherry-pick conflicts (auto-resolved, theirs wins): ${conflictEntries.map(([sha]) => sha.slice(0, 12)).join(', ')}`);
+                }
+                if (skippedCommits.length) {
+                    appendOutput(`${skippedCommits.length} cherry-pick commit(s) skipped as already applied: ${skippedCommits.map(s => s.slice(0, 12)).join(', ')}`);
+                }
                 saveBuildWorkflowStatus('repos_final', {
                     path: result.repos_final_path,
                     completed_at: new Date().toISOString(),
                 });
-                appendOutput(`repos_final built successfully. Cherry-picked profiles (e.g. netis n6R) should now be available.`);
-                // Refresh targets/subtargets/profiles since repos_final now exists with cherry-picks applied
+                appendOutput(result.skipped
+                    ? 'Existing prepared source matches this configuration; reusing it (feeds and menuconfig selections preserved).'
+                    : (draftConfig.use_cherry_picks
+                        ? 'repos_final prepared with the configured cherry-picks.'
+                        : 'repos_final prepared from the main repository only (no cherry-picks).'));
+
+                await refreshWorkflowState();
                 await refreshTargets();
-                const targetSel = document.getElementById('input_target');
-                const subtargetSel = document.getElementById('input_subtarget');
-                if (targetSel.value) {
-                    loadSubtargets();
-                    if (subtargetSel.value) {
-                        loadProfiles();
-                    }
-                }
+                await refreshMenuconfigPackages();
             } catch (err) {
-                statusEl.innerHTML = `<span class="text-danger">ERROR: ${err.message}</span>`;
-                appendOutput(`ERROR building repos_final: ${err.message}`);
+                statusEl.innerHTML = `<span class="text-danger"><i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(err.message)}</span>`;
+                appendOutput(`ERROR preparing repos_final: ${err.message}`);
+            } finally {
+                if (typeof setWorkflowTaskRunning === 'function') setWorkflowTaskRunning('prepare', false);
             }
         }
 
         async function clearReposFinal() {
-            if (!confirm('Clear repos_final/? This removes all merged repos and cached targets/profiles.')) return;
+            const repoUrl = document.getElementById('mainRepoUrl').value.trim();
+            const branch = document.getElementById('mainBranchInput').value.trim() || 'main';
+            if (!repoUrl) {
+                appendOutput('Enter the main repository URL first.');
+                return;
+            }
+            if (!confirm('Delete the prepared repos_final source tree for this repository and branch?\n\n' +
+                'Build history, logs and downloadable artifacts are NOT touched. You will need to prepare the source again before the next build.')) {
+                return;
+            }
+
+            const statusEl = document.getElementById('reposFinalStatus');
+            statusEl.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Clearing the prepared source…</span>';
             try {
-                const res = await fetch('/api/db/clear_table/builds', { method: 'POST' });
-                appendOutput('repos_final cleared from DB. Remove repos_final/ directory manually if needed.');
-                document.getElementById('reposFinalStatus').innerHTML = '<span class="text-warning">repos_final cleared (manual dir removal may be needed)</span>';
+                const res = await fetch('/api/repos_final/clear', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ repo_url: repoUrl, branch })
+                });
+                const result = await res.json();
+                if (!res.ok) {
+                    statusEl.innerHTML = `<span class="text-danger"><i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(result.error || 'Failed to clear repos_final')}</span>`;
+                    return;
+                }
+                statusEl.innerHTML = `<span class="text-warning"><i class="fas fa-broom me-1"></i>Prepared source cleared${result.existed ? '' : ' (nothing was there)'}.</span>`;
+                appendOutput(`Cleared the prepared source tree: ${result.path}`);
+                await refreshWorkflowState();
+                await refreshTargets();
+                await refreshMenuconfigPackages();
             } catch (err) {
-                appendOutput(`ERROR: ${err.message}`);
+                statusEl.innerHTML = `<span class="text-danger"><i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(err.message)}</span>`;
+                appendOutput(`ERROR clearing repos_final: ${err.message}`);
             }
         }
 
@@ -69,12 +113,14 @@
             const repoUrl = document.getElementById('mainRepoUrl').value.trim();
             const branch = document.getElementById('mainBranchInput').value.trim() || 'main';
             if (!repoUrl) {
-                appendOutput('Enter Main Repository URL first.');
+                appendOutput('Enter the main repository URL first.');
                 return;
             }
-            clearBuildWorkflowStatus('feeds');
-            const statusEl = document.getElementById('reposFinalStatus');
-            statusEl.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Running feeds update/install on repos_final...</span>';
+
+            const statusEl = document.getElementById('feedsStatus');
+            if (typeof setWorkflowTaskRunning === 'function') setWorkflowTaskRunning('feeds', true);
+            statusEl.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Updating and installing feeds…</span>';
+
             try {
                 const res = await fetch('/api/repos_final/feeds', {
                     method: 'POST',
@@ -83,18 +129,21 @@
                 });
                 const result = await res.json();
                 if (!res.ok) {
-                    statusEl.innerHTML = `<span class="text-danger">ERROR: ${result.error}</span>`;
-                    appendOutput(`Feeds on repos_final failed: ${result.error}`);
+                    statusEl.innerHTML = `<span class="text-danger"><i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(result.error || 'Feeds update failed')}</span>`;
+                    appendOutput(`Feeds on repos_final failed: ${result.error || 'unknown error'}`);
                     return;
                 }
-                statusEl.innerHTML = `<span class="text-success"><i class="fas fa-check-circle me-1"></i>Feeds updated on repos_final</span>`;
+                statusEl.innerHTML = '<span class="text-success"><i class="fas fa-check-circle me-1"></i>Feeds updated and installed.</span>';
                 saveBuildWorkflowStatus('feeds', { completed_at: new Date().toISOString() });
-                appendOutput(`Feeds update/install completed on repos_final.`);
-                // Refresh package list since new packages are now available
+                appendOutput('Feeds update/install completed on repos_final.');
+
+                await refreshWorkflowState();
                 await refreshMenuconfigPackages();
             } catch (err) {
-                statusEl.innerHTML = `<span class="text-danger">ERROR: ${err.message}</span>`;
+                statusEl.innerHTML = `<span class="text-danger"><i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(err.message)}</span>`;
                 appendOutput(`ERROR running feeds: ${err.message}`);
+            } finally {
+                if (typeof setWorkflowTaskRunning === 'function') setWorkflowTaskRunning('feeds', false);
             }
         }
 
@@ -127,18 +176,25 @@
                     return;
                 }
                 title.textContent = `Recent commits on ${branch} (${commits.length})`;
-                list.innerHTML = commits.map(c => `
-                    <div class="list-group-item d-flex justify-content-between align-items-center py-1 px-2 bg-transparent">
-                        <div class="text-truncate me-2">
-                            <code class="text-primary me-1">${escapeHtml(c.short_sha)}</code>
-                            <span class="text-muted me-1">${escapeHtml(c.date)}</span>
-                            <span>${escapeHtml(c.subject)}</span>
+                list.innerHTML = commits.map(c => {
+                    const added = cherryPickCommits.includes(c.sha);
+                    const button = added
+                        ? `<button type="button" class="btn btn-sm btn-outline-success py-0 px-2 flex-shrink-0"`
+                            + ` data-commit-sha="${escapeAttr(c.sha)}" disabled title="Already added">`
+                            + `<i class="fas fa-check"></i></button>`
+                        : `<button type="button" class="btn btn-sm btn-outline-success py-0 px-2 flex-shrink-0"`
+                            + ` data-commit-sha="${escapeAttr(c.sha)}" title="Add this commit"`
+                            + ` onclick="addCherryPickSha('${escapeAttr(c.sha)}')"><i class="fas fa-plus"></i></button>`;
+                    return `
+                    <div class="list-group-item d-flex align-items-center gap-2 py-1 px-2 bg-transparent">
+                        ${button}
+                        <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                            <code class="text-primary flex-shrink-0">${escapeHtml(c.short_sha)}</code>
+                            <span class="text-muted flex-shrink-0">${escapeHtml(c.date)}</span>
+                            <span class="text-truncate min-w-0" title="${escapeAttr(c.subject)}">${escapeHtml(c.subject)}</span>
                         </div>
-                        <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 flex-shrink-0" onclick="addCherryPickSha('${escapeAttr(c.sha)}')">
-                            <i class="fas fa-plus"></i>
-                        </button>
-                    </div>
-                `).join('');
+                    </div>`;
+                }).join('');
                 if (!silent) {
                     browser.classList.remove('d-none');
                 }
@@ -174,10 +230,69 @@
             return el ? el.value.trim() : defaultValue;
         }
 
+        function getEffectiveCherryPickSettings(config) {
+            if (config.use_cherry_picks === false) {
+                return {
+                    cherry_pick_remote: '',
+                    cherry_pick_branch: '',
+                    cherry_pick_commits: [],
+                };
+            }
+            return {
+                cherry_pick_remote: config.cherry_pick_remote,
+                cherry_pick_branch: config.cherry_pick_branch,
+                cherry_pick_commits: config.cherry_pick_commits,
+            };
+        }
+
+        function updateCherryPickMode() {
+            const enabled = document.getElementById('useCherryPicks').checked;
+            document.getElementById('cherryPickOptions').classList.toggle('d-none', !enabled);
+            document.getElementById('buildReposFinalLabel').textContent = enabled
+                ? 'Prepare repos_final + apply cherry-picks'
+                : 'Prepare repos_final from main repo only';
+            document.getElementById('cherryPickModeHelp').textContent = enabled
+                ? 'Cherry-picks are optional; disable this switch for a standard build from the main repository only.'
+                : 'Standard mode: only the selected main repository and branch are used.';
+            if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
+        }
+
+        function updateMenuconfigMode(persist) {
+            const toggle = document.getElementById('use_menuconfig_config');
+            const fields = document.getElementById('manualConfigureFields');
+            const status = document.getElementById('menuconfigConfigStatus');
+            const enabled = !!(toggle && toggle.checked);
+            if (fields) fields.classList.toggle('d-none', enabled);
+            if (status) {
+                status.classList.toggle('d-none', !enabled);
+                if (enabled) {
+                    const rf = (typeof workflowState !== 'undefined' && workflowState)
+                        ? workflowState.repos_final : null;
+                    const hasConfig = !!(rf && rf.has_config);
+                    const treeName = rf && rf.path
+                        ? rf.path.replace(/[\\\\/]+$/, '').split(/[\\\\/]/).pop()
+                        : '<hash>';
+                    const configPath = `repos_final/${treeName}/.config`;
+                    status.className = 'alert py-2 small ' + (hasConfig ? 'alert-info' : 'alert-warning');
+                    status.innerHTML = hasConfig
+                        ? `<i class="fas fa-circle-check me-1"></i>Using <code>${escapeHtml(configPath)}</code>. `
+                            + 'Changing the cherry-picks or the branch recreates the tree and discards this file. '
+                            + '<a class="alert-link" href="/menuconfig/editor">Open web editor</a> · '
+                            + '<a class="alert-link" href="/menuconfig">Terminal</a>'
+                        : '<i class="fas fa-triangle-exclamation me-1"></i>No <code>.config</code> found in the prepared source yet. '
+                            + 'Open the <a class="alert-link" href="/menuconfig/editor">web editor</a> or the '
+                            + '<a class="alert-link" href="/menuconfig">menuconfig terminal</a> first.';
+                }
+            }
+            if (persist && typeof saveBuildDraft === 'function') saveBuildDraft();
+            if (typeof updateStartAvailability === 'function') updateStartAvailability();
+        }
+
         function getBuildDraftValues() {
             return {
                 repo_url: getInputValue('repo_url', 'https://github.com/openwrt/openwrt.git'),
                 branch: getInputValue('branch', 'main'),
+                use_cherry_picks: document.getElementById('useCherryPicks').checked,
                 jobs: parseInt(getInputValue('jobs', '4'), 10) || 4,
                 target: getInputValue('target'),
                 subtarget: getInputValue('subtarget'),
@@ -189,6 +304,7 @@
                 config_file: getInputValue('config_file'),
                 uploaded_config_path: uploadedConfigPath || '',
                 packages: getPackages(),
+                use_menuconfig_config: document.getElementById('use_menuconfig_config')?.checked || false,
                 firmware_blobs: getSelectedFirmwareBlobs(),
                 fresh_build: document.getElementById('fresh_build').checked,
                 debug_l1: document.getElementById('debug_l1').checked,
@@ -197,12 +313,11 @@
         }
 
         function getBuildSourceSignature(config) {
+            const cherryPickSettings = getEffectiveCherryPickSettings(config);
             return JSON.stringify({
                 repo_url: config.repo_url,
                 branch: config.branch,
-                cherry_pick_remote: config.cherry_pick_remote,
-                cherry_pick_branch: config.cherry_pick_branch,
-                cherry_pick_commits: config.cherry_pick_commits,
+                ...cherryPickSettings,
             });
         }
 
@@ -226,6 +341,8 @@
             });
             const status = document.getElementById('draftStatus');
             if (status) status.textContent = saved ? 'Draft saved in this tab' : 'Draft could not be saved';
+            if (typeof updateSummary === 'function') updateSummary();
+            if (typeof updateStartAvailability === 'function') updateStartAvailability();
             return saved;
         }
 
@@ -274,19 +391,26 @@
         async function startBuild(e) {
             if (e) e.preventDefault();
 
+            const gate = typeof computeStartState === 'function' ? computeStartState() : { ok: true, why: '' };
+            if (!gate.ok) {
+                appendOutput(`ERROR: ${gate.why}`);
+                return;
+            }
+
+            const useMenuconfigConfig = document.getElementById('use_menuconfig_config')?.checked || false;
             const config = {
                 repo_url: getInputValue('repo_url', 'https://github.com/openwrt/openwrt.git'),
                 branch: getInputValue('branch', 'main'),
+                use_cherry_picks: document.getElementById('useCherryPicks').checked,
                 jobs: parseInt(getInputValue('jobs', '4')) || 4,
-                target: getInputValue('target'),
-                subtarget: getInputValue('subtarget'),
-                profile: getInputValue('profile'),
-                device: getInputValue('device'),
-                cherry_pick_commits: cherryPickCommits,
-                cherry_pick_remote: getInputValue('cherry_pick_remote'),
-                cherry_pick_branch: getInputValue('cherry_pick_branch'),
-                config_file: uploadedConfigPath || getInputValue('config_file'),
-                packages: getPackages(),
+                target: useMenuconfigConfig ? '' : getInputValue('target'),
+                subtarget: useMenuconfigConfig ? '' : getInputValue('subtarget'),
+                profile: useMenuconfigConfig ? '' : getInputValue('profile'),
+                device: useMenuconfigConfig ? '' : getInputValue('device'),
+                ...getEffectiveCherryPickSettings(getBuildDraftValues()),
+                use_menuconfig_config: useMenuconfigConfig,
+                config_file: useMenuconfigConfig ? '' : (uploadedConfigPath || getInputValue('config_file')),
+                packages: useMenuconfigConfig ? [] : getPackages(),
                 firmware_blobs: getSelectedFirmwareBlobs(),
                 fresh_build: document.getElementById('fresh_build')?.checked || false,
                 debug_l1: document.getElementById('debug_l1')?.checked || false,
@@ -324,20 +448,23 @@
                 currentSessionId = result.session_id;
                 document.getElementById('buildTime').textContent = 'Started at ' + new Date().toLocaleTimeString();
                 if (result.status === 'queued') {
-                    appendOutput(`Build queued (position ${result.queue_position}). Waiting for active build to finish...`);
+                    appendOutput(`Build queued (position ${result.queue_position}). It will start when the active build finishes.`);
                     updateStatusBadge('queued');
                 } else {
                     loadHistory();
                     loadSavedOptions();
                 }
+                if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
             } catch (err) {
                 appendOutput(`ERROR: ${err.message}`);
                 isBuilding = false;
                 updateBuildButtons();
+                updateStatusBadge('failed');
+                if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
             }
         }
 
-        // Stop Build (works even after page refresh)
+        // Stop build (works even after a page refresh)
         async function stopBuild(explicitSessionId = null) {
             let targetSessionId = explicitSessionId || currentSessionId;
             if (!targetSessionId) {
@@ -348,36 +475,33 @@
                         targetSessionId = activeData.session_id;
                         currentSessionId = targetSessionId;
                     }
-                } catch (_) {}
+                } catch (_) { /* ignore */ }
             }
-
-            if (!confirm('Are you sure you want to stop the current build process?')) return;
+            if (!targetSessionId) {
+                appendOutput('No build is running.');
+                return;
+            }
+            if (!confirm('Stop this build? A running make process will be terminated.')) return;
 
             try {
-                let response = null;
-                let result = null;
-                if (targetSessionId) {
-                    response = await fetch(`/api/stop_build/${targetSessionId}`, { method: 'POST' });
-                    result = await response.json();
-                    if (!response.ok && result.error === 'Session not found') {
-                        // Fall back to stopping whatever build is actually active
-                        response = await fetch('/api/stop_build', { method: 'POST' });
-                        result = await response.json();
+                const response = await fetch(`/api/stop_build/${targetSessionId}`, { method: 'POST' });
+                const result = await response.json();
+                if (!response.ok) {
+                    appendOutput(`Could not stop the build: ${result.error || 'unknown error'}`);
+                    if (response.status === 404) {
+                        isBuilding = false;
+                        updateBuildButtons();
+                        syncActiveBuild();
                     }
-                } else {
-                    response = await fetch('/api/stop_build', { method: 'POST' });
-                    result = await response.json();
+                    return;
                 }
-                if (response.ok) {
-                    appendOutput(`Build stop action triggered: ${result.status}`);
-                    isBuilding = false;
-                    updateBuildButtons();
-                    updateStatusBadge('stopped');
-                    updateStageBar('stopped');
-                    loadHistory();
-                } else {
-                    appendOutput(`ERROR stopping build: ${result.error || 'Unknown error'}`);
-                }
+                appendOutput(`Build stop requested (${result.status}).`);
+                isBuilding = false;
+                updateBuildButtons();
+                updateStatusBadge('stopped');
+                updateStageBar('stopped');
+                loadHistory();
+                syncActiveBuild();
             } catch (err) {
                 appendOutput(`ERROR stopping build: ${err.message}`);
             }
@@ -402,12 +526,23 @@
             if (!value || cherryPickCommits.includes(value)) return;
             cherryPickCommits.push(value);
             updateCherryPickList();
+            refreshCommitAddButtons();
             saveBuildDraft();
             fetch('/api/cherry_picks', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({sha: value})
             }).catch(err => console.error('Failed to save cherry-pick', err));
+        }
+
+        function refreshCommitAddButtons() {
+            document.querySelectorAll('#cpCommitBrowserList [data-commit-sha]').forEach((button) => {
+                const sha = button.getAttribute('data-commit-sha');
+                const added = cherryPickCommits.includes(sha);
+                button.disabled = added;
+                button.title = added ? 'Already added' : 'Add this commit';
+                button.innerHTML = `<i class="fas fa-${added ? 'check' : 'plus'}"></i>`;
+            });
         }
 
         function addCherryPick() {
@@ -430,6 +565,7 @@
             const sha = cherryPickCommits[index];
             cherryPickCommits.splice(index, 1);
             updateCherryPickList();
+            refreshCommitAddButtons();
             saveBuildDraft();
             fetch(`/api/cherry_picks/${encodeURIComponent(sha)}`, { method: 'DELETE' })
                 .catch(err => console.error('Failed to delete cherry-pick', err));
@@ -472,28 +608,37 @@
                 const list = document.getElementById('historyList');
                 list.innerHTML = historyCache.map((h, idx) => {
                     const active = ACTIVE_STATUSES.includes(h.status);
+                    const queued = h.status === 'queued';
                     const arts = h.artifacts || [];
+                    const pkgs = h.config && Array.isArray(h.config.packages) ? h.config.packages.length : 0;
+                    const statusText = String(h.status || 'unknown').replace(/_/g, ' ').toUpperCase();
                     return `
-                    <div class="d-flex flex-wrap justify-content-between align-items-center mb-2 p-2 bg-white border rounded gap-2">
-                        <div>
-                            <span class="fw-bold me-2">ID: ${escapeHtml(h.session_id.substring(0, 8))}</span>
-                            <span class="badge bg-${getStatusColor(h.status)} me-2">${escapeHtml(h.status.toUpperCase())}</span>
-                            ${h.branch ? `<span class="badge bg-info text-dark me-1"><i class="fas fa-code-branch me-1"></i>${escapeHtml(h.branch)}</span>` : ''}
-                            ${h.device ? `<span class="badge bg-dark me-1">${escapeHtml(h.device)}</span>` : ''}
-                            ${h.target ? `<span class="badge border text-dark me-1">${escapeHtml(h.target)}</span>` : ''}
-                            ${h.profile ? `<span class="badge border text-dark me-1">${escapeHtml(h.profile)}</span>` : ''}
-                            <br>
-                            <small class="text-muted">Started: ${h.start_time ? new Date(h.start_time).toLocaleString() : 'N/A'}</small>
+                    <div class="history-item">
+                        <div class="flex-grow-1" style="min-width: 0;">
+                            <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                <span class="fw-bold">#${escapeHtml(String(h.session_id).substring(0, 8))}</span>
+                                <span class="badge text-bg-${getStatusColor(h.status)}">${escapeHtml(statusText)}</span>
+                                ${h.branch ? `<span class="badge text-bg-light border"><i class="fas fa-code-branch me-1"></i>${escapeHtml(h.branch)}</span>` : ''}
+                                ${h.target ? `<span class="badge text-bg-light border">${escapeHtml(h.target)}</span>` : ''}
+                                ${h.profile ? `<span class="badge text-bg-light border">${escapeHtml(h.profile)}</span>` : ''}
+                            </div>
+                            <div class="history-meta">
+                                ${h.device ? `<i class="fas fa-tag me-1"></i>${escapeHtml(h.device)} · ` : ''}
+                                ${h.start_time ? escapeHtml(new Date(h.start_time).toLocaleString()) : 'not started'}
+                                ${pkgs ? ` · ${pkgs} package(s)` : ''}
+                                ${arts.length ? ` · ${arts.length} artifact(s)` : ''}
+                            </div>
                         </div>
                         <div class="d-flex gap-1 align-items-center flex-wrap">
-                            ${active ? `<button class="btn btn-sm btn-danger" onclick="stopBuild('${escapeAttr(h.session_id)}')"><i class="fas fa-stop me-1"></i>Stop</button>` : ''}
-                            ${h.result_file ? `<a href="/api/download/${escapeAttr(h.session_id)}" class="btn btn-sm btn-primary"><i class="fas fa-download me-1"></i>Artifact${arts.length > 1 ? ` (${arts.length})` : ''}</a>` : ''}
-                            <button class="btn btn-sm btn-outline-secondary" onclick="viewBuildLogs('${escapeAttr(h.session_id)}')" title="Load logs into terminal"><i class="fas fa-terminal me-1"></i>Logs</button>
-                            <button class="btn btn-sm btn-outline-primary" onclick="restoreHistoryConfig(${idx})" title="Load this build's config into form"><i class="fas fa-upload me-1"></i>Reuse</button>
-                            <button class="btn btn-sm btn-outline-danger" onclick="deleteHistoryItem('${escapeAttr(h.session_id)}')" title="Delete build and its logs"><i class="fas fa-trash"></i></button>
+                            ${(active || queued) ? `<button class="btn btn-sm btn-danger" onclick="stopBuild('${escapeAttr(h.session_id)}')"><i class="fas fa-stop me-1"></i>${queued ? 'Cancel' : 'Stop'}</button>` : ''}
+                            ${h.result_file ? `<a href="/api/download/${escapeAttr(h.session_id)}" class="btn btn-sm btn-primary"><i class="fas fa-download me-1"></i>Firmware</a>` : ''}
+                            <button class="btn btn-sm btn-outline-secondary" onclick="viewBuildLogs('${escapeAttr(h.session_id)}')" title="Load this build's logs"><i class="fas fa-terminal"></i></button>
+                            <button class="btn btn-sm btn-outline-primary" onclick="restoreHistoryConfig(${idx})" title="Load this build's config into the form"><i class="fas fa-upload"></i></button>
+                            <button class="btn btn-sm btn-outline-danger" onclick="deleteHistoryItem('${escapeAttr(h.session_id)}')" title="Delete this build and its logs"><i class="fas fa-trash"></i></button>
                         </div>
                     </div>`;
-                }).join('') || '<p class="text-muted mb-0">No build history found.</p>';
+                }).join('') || '<p class="text-muted mb-0">No builds yet — your first build will appear here.</p>';
+                if (typeof noteHistoryStatus === 'function') noteHistoryStatus(historyCache[0]);
             } catch (err) {
                 console.error('Failed to load history', err);
             }
@@ -521,6 +666,7 @@
             await applyConfigToForm(h.config);
             syncRepo('main', false);
             syncRepo('cherrypick', false);
+            if (typeof refreshWorkflowState === 'function') await refreshWorkflowState();
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
@@ -539,37 +685,36 @@
             }
         }
 
-        function escapeHtml(s) {
-            return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        }
-
-        function escapeAttr(s) {
-            return String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-        }
-
         async function applyConfigToForm(config) {
             const setInput = (name, val) => {
                 const el = document.querySelector(`input[name="${name}"], select[name="${name}"], textarea[name="${name}"]`);
                 if (el && val !== undefined && val !== null) el.value = val;
             };
+            const setChecked = (id, val) => {
+                const el = document.getElementById(id);
+                if (el) el.checked = Boolean(val);
+            };
             setInput('repo_url', config.repo_url || 'https://github.com/openwrt/openwrt.git');
             setInput('branch', config.branch || 'main');
             setInput('jobs', config.jobs || 4);
-            setInput('target', config.target || '');
-            setInput('subtarget', config.subtarget || '');
-            setInput('profile', config.profile || '');
             setInput('device', config.device || '');
             setInput('cherry_pick_remote', config.cherry_pick_remote || '');
             setInput('cherry_pick_branch', config.cherry_pick_branch || '');
+            if (typeof config.use_cherry_picks === 'boolean') {
+                document.getElementById('useCherryPicks').checked = config.use_cherry_picks;
+            }
+            updateCherryPickMode();
             setInput('config_file', config.config_file || '');
             setInput('packages', Array.isArray(config.packages) ? config.packages.join(', ') : (config.packages || ''));
 
-            const freshCheckbox = document.getElementById('fresh_build');
-            if (freshCheckbox) freshCheckbox.checked = Boolean(config.fresh_build);
-            document.getElementById('debug_l1').checked = Boolean(config.debug_l1);
-            document.getElementById('debug_l2').checked = Boolean(config.debug_l2);
+            setChecked('fresh_build', config.fresh_build);
+            setChecked('debug_l1', config.debug_l1);
+            setChecked('debug_l2', config.debug_l2);
+            setChecked('use_menuconfig_config', config.use_menuconfig_config);
+            updateMenuconfigMode();
             uploadedConfigPath = config.uploaded_config_path || '';
-            document.getElementById('uploadedConfig').textContent = uploadedConfigPath
+            const uploadedEl = document.getElementById('uploadedConfig');
+            if (uploadedEl) uploadedEl.textContent = uploadedConfigPath
                 ? `Uploaded: ${uploadedConfigPath.split(/[\\/]/).pop()}`
                 : '';
 
@@ -582,16 +727,19 @@
             selectedFirmwareBlobs = new Set(Array.isArray(config.firmware_blobs) ? config.firmware_blobs : []);
             renderFirmwareBlobCheckboxes();
 
-            // Repopulate cascading dropdowns after restoring target/subtarget
+            // Reload targets for the (possibly new) repo/branch, then restore the cascade.
+            await refreshTargets();
             if (config.target) {
-                await loadSubtargets();
-                document.getElementById('input_subtarget').value = config.subtarget || '';
+                const targetSelect = document.getElementById('input_target');
+                if (targetSelect) targetSelect.value = config.target;
+                await loadSubtargets(config.subtarget || '');
                 if (config.subtarget) {
-                    await loadProfiles();
-                    document.getElementById('input_profile').value = config.profile || '';
+                    await loadProfiles(config.profile || '');
                 }
             }
+
             saveBuildDraft();
+            if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
         }
 
         async function loadLastConfig() {
@@ -618,14 +766,18 @@
                 const warning = document.getElementById('sysWarning');
                 const warnings = [];
                 if (info.missing_tools && info.missing_tools.length > 0) {
-                    warnings.push(`Missing build tools: <strong>${info.missing_tools.join(', ')}</strong>`);
+                    warnings.push(`Missing build tools: <strong>${info.missing_tools.map(escapeHtml).join(', ')}</strong>`);
                 }
                 if (info.free_disk_gb < 10) {
                     warnings.push(`Low disk space (${info.free_disk_gb} GB free; OpenWrt typically requires 15+ GB)`);
                 }
-                if (warnings.length > 0 && warning) {
-                    warning.innerHTML = `<i class="fas fa-exclamation-triangle me-2"></i>${warnings.join(' &mdash; ')}`;
-                    warning.classList.remove('d-none');
+                if (warning) {
+                    if (warnings.length > 0) {
+                        warning.innerHTML = `<i class="fas fa-exclamation-triangle me-2"></i>${warnings.join(' &mdash; ')}`;
+                        warning.classList.remove('d-none');
+                    } else {
+                        warning.classList.add('d-none');
+                    }
                 }
             } catch (err) {
                 console.error('Failed to check system prerequisites', err);
@@ -644,12 +796,15 @@
                     document.getElementById('syncMainBtn').disabled = true;
                     document.getElementById('syncMainBtn').innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Syncing...';
                     document.getElementById('mainRepoStatus').innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Sync in progress in <code>repos/</code>...</span>';
+                    if (typeof workflowBusy === 'object') workflowBusy.main = true;
                 }
                 if (cpUrl && urls.includes(cpUrl)) {
                     document.getElementById('syncCpBtn').disabled = true;
                     document.getElementById('syncCpBtn').innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Syncing...';
                     document.getElementById('cpRepoStatus').innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Sync in progress in <code>repos/</code>...</span>';
+                    if (typeof workflowBusy === 'object') workflowBusy.cherrypick = true;
                 }
+                if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
             } catch (_) {}
         }
 
@@ -666,8 +821,9 @@
                 document.getElementById('mainBranchInput').value = sourceConfig.branch || 'main';
             }
 
-            // Load options from the restored source before restoring target selections.
+            await refreshWorkflowState();
             await refreshTargets();
+            updateMenuconfigMode();
             if (draft) {
                 hasRestoredBuildDraft = true;
                 await applyConfigToForm(draft);
@@ -679,28 +835,46 @@
             }
             await loadSavedCherryPicks();
             await loadSavedOptions();
+            updateCherryPickMode();
             await refreshMenuconfigPackages();
+            await refreshWorkflowState();
             saveBuildDraft();
             syncRepo('main', false);
-            syncRepo('cherrypick', false);
+            if (document.getElementById('useCherryPicks').checked) {
+                syncRepo('cherrypick', false);
+            } else {
+                document.getElementById('cpRepoStatus').textContent =
+                    'Cherry-pick mode is disabled; this repository will not be used.';
+            }
             checkOngoingSyncs();
             loadHistory();
+            if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
         }
 
         const buildForm = document.getElementById('buildForm');
         buildForm.addEventListener('input', saveBuildDraft);
         buildForm.addEventListener('change', saveBuildDraft);
+        document.getElementById('useCherryPicks').addEventListener('change', updateCherryPickMode);
         window.addEventListener('beforeunload', saveBuildDraft);
-        document.getElementById('firmwareBlobList').addEventListener('change', (event) => {
-            const checkbox = event.target.closest('input[type="checkbox"]');
-            if (!checkbox) return;
-            if (checkbox.checked) selectedFirmwareBlobs.add(checkbox.value);
-            else selectedFirmwareBlobs.delete(checkbox.value);
-            saveBuildDraft();
-            syncFirmwareBlobToReposFinal(checkbox.value, checkbox.checked);
-        });
+
+        const firmwareBlobListEl = document.getElementById('firmwareBlobList');
+        if (firmwareBlobListEl) {
+            firmwareBlobListEl.addEventListener('change', (event) => {
+                const checkbox = event.target.closest('input[type="checkbox"]');
+                if (!checkbox) return;
+                if (checkbox.checked) selectedFirmwareBlobs.add(checkbox.value);
+                else selectedFirmwareBlobs.delete(checkbox.value);
+                saveBuildDraft();
+                if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
+                syncFirmwareBlobToReposFinal(checkbox.value, checkbox.checked);
+            });
+        }
 
         async function syncFirmwareBlobToReposFinal(relPath, selected) {
+            if (workflowState && workflowState.repos_final && !workflowState.repos_final.exists) {
+                appendOutput('Firmware blob selection saved — it will be staged when you prepare the source tree.');
+                return;
+            }
             try {
                 const res = await fetch('/api/repos_final/firmware_blob', {
                     method: 'POST',
@@ -714,12 +888,12 @@
                 });
                 const result = await res.json();
                 if (!res.ok) {
-                    appendOutput(`ERROR updating firmware overlay: ${result.error}`);
+                    appendOutput(`WARNING updating the firmware overlay: ${result.error || 'unknown error'}`);
                     return;
                 }
                 appendOutput(`Firmware blob ${result.status} in repos_final: ${relPath}`);
             } catch (err) {
-                appendOutput(`ERROR updating firmware overlay: ${err.message}`);
+                appendOutput(`ERROR updating the firmware overlay: ${err.message}`);
             }
         }
 

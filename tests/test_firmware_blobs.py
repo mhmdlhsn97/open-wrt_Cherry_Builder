@@ -13,9 +13,13 @@ from build_request import BuildRequest
 class RecordingSession:
     def __init__(self):
         self.output = []
+        self.status = "pending"
 
     def add_output(self, message):
         self.output.append(message)
+
+    def set_status(self, status):
+        self.status = status
 
 
 class FirmwareBlobTests(unittest.TestCase):
@@ -118,6 +122,49 @@ class FirmwareBlobTests(unittest.TestCase):
             request.to_dict()["firmware_blobs"],
             ["mediatek/radio.bin"],
         )
+
+    def test_build_request_omits_cherry_picks_when_disabled(self):
+        request = BuildRequest.from_payload({
+            "repo_url": "https://github.com/openwrt/openwrt.git",
+            "branch": "openwrt-test",
+            "use_cherry_picks": False,
+            "cherry_pick_remote": "https://github.com/example/openwrt.git",
+            "cherry_pick_branch": "custom",
+            "cherry_pick_commits": ["a" * 40],
+        })
+        request.validate()
+
+        config = request.to_dict()
+        self.assertFalse(config["use_cherry_picks"])
+        self.assertEqual(config["cherry_pick_remote"], "")
+        self.assertEqual(config["cherry_pick_branch"], "")
+        self.assertEqual(config["cherry_pick_commits"], [])
+
+        signature = app.repos_final_source_signature({
+            **config,
+            "cherry_pick_remote": "https://github.com/example/openwrt.git",
+            "cherry_pick_branch": "custom",
+            "cherry_pick_commits": ["a" * 40],
+        })
+        self.assertEqual(signature["cherry_pick_remote"], "")
+        self.assertEqual(signature["cherry_pick_branch"], "")
+        self.assertEqual(signature["cherry_pick_commits"], [])
+
+    def test_git_operations_do_not_cache_second_repo_when_cherry_picks_disabled(self):
+        session = RecordingSession()
+        config = {
+            "repo_url": "https://github.com/openwrt/openwrt.git",
+            "branch": "openwrt-test",
+            "use_cherry_picks": False,
+            "cherry_pick_remote": "https://github.com/example/openwrt.git",
+            "cherry_pick_branch": "custom",
+            "cherry_pick_commits": ["a" * 40],
+        }
+
+        with patch.object(app, "ensure_repo_cached", return_value=Path("/cache/main")) as ensure_cached:
+            self.assertTrue(app.git_operations(session, config))
+
+        self.assertEqual(ensure_cached.call_count, 1)
 
     def test_prepared_repo_is_reused_only_for_matching_source_and_head(self):
         config = {

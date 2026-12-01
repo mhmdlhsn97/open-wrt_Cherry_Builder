@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light" data-owb-theme="system">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}OpenWrt Builder{% endblock %}</title>
+    <script>
+        /* Apply the saved theme before the first paint to avoid a flash. */
+        (function () {
+            try {
+                var key = 'owb-theme';
+                var themes = { system: 1, light: 1, dark: 1, sepia: 1, midnight: 1 };
+                var legacyKeys = ['owb_term_theme', 'openwrt-builder-menuconfig-theme'];
+                var value = localStorage.getItem(key);
+                if (!themes[value]) {
+                    value = null;
+                    for (var i = 0; i < legacyKeys.length; i += 1) {
+                        var legacy = localStorage.getItem(legacyKeys[i]);
+                        if (legacy === 'dark' || legacy === 'light') { value = legacy; break; }
+                    }
+                }
+                if (!themes[value]) value = 'system';
+                var dark = value === 'dark' || value === 'midnight' ||
+                    (value === 'system' && window.matchMedia &&
+                     window.matchMedia('(prefers-color-scheme: dark)').matches);
+                document.documentElement.setAttribute('data-owb-theme', value);
+                document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+            } catch (error) { /* keep the default */ }
+        })();
+    </script>
+    <link href="{{ url_for('static', filename='vendor/bootstrap/5.3.0/bootstrap.min.css') }}" rel="stylesheet">
+    <link href="{{ url_for('static', filename='vendor/fontawesome/6.4.0/css/all.min.css') }}" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
+    {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+    <nav class="navbar navbar-expand-lg navbar-dark app-navbar sticky-top shadow-sm">
+        <div class="container-xxl">
+            <a class="navbar-brand fw-bold" href="/"><i class="fas fa-cube me-2 text-info"></i>OpenWrt Builder</a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"
+                    aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="mainNav">
+                <div class="navbar-nav me-auto ms-lg-3 gap-lg-1">
+                    <a class="nav-link{% if active_page == 'builder' %} active fw-semibold{% endif %}" href="/">
+                        <i class="fas fa-hammer me-1"></i>Builder</a>
+                    <a class="nav-link{% if active_page == 'menuconfig' %} active fw-semibold{% endif %}" href="/menuconfig">
+                        <i class="fas fa-cogs me-1"></i>Menuconfig</a>
+                    <a class="nav-link{% if active_page == 'db' %} active fw-semibold{% endif %}" href="/db">
+                        <i class="fas fa-database me-1"></i>Build database</a>
+                    <a class="nav-link{% if active_page == 'files' %} active fw-semibold{% endif %}" href="/files">
+                        <i class="fas fa-folder-open me-1"></i>Server files</a>
+                </div>
+                <div class="d-flex flex-column flex-lg-row align-items-lg-center gap-2 mt-2 mt-lg-0">
+                    {% block nav_right %}{% endblock %}
+                    {% set themes = [
+                        ('system', 'System', 'fa-circle-half-stroke'),
+                        ('light', 'Light', 'fa-sun'),
+                        ('dark', 'Dark', 'fa-moon'),
+                        ('sepia', 'Sepia', 'fa-leaf'),
+                        ('midnight', 'Midnight', 'fa-star'),
+                    ] %}
+                    <div class="dropdown">
+                        <button class="btn btn-sm btn-outline-light theme-picker" type="button" id="themeToggle"
+                                data-bs-toggle="dropdown" aria-expanded="false" aria-label="Choose colour theme">
+                            <i class="fas fa-circle-half-stroke me-1 theme-icon"></i><span class="theme-label">System</span>
+                        </button>
+                        <ul class="dropdown-menu dropdown-menu-end theme-menu" id="themeMenu">
+                            <li><h6 class="dropdown-header">Colour theme</h6></li>
+                            {% for value, label, icon in themes %}
+                            <li>
+                                <button class="dropdown-item" type="button" role="menuitemradio" aria-checked="false"
+                                        data-theme-option="{{ value }}" onclick="owbTheme.set('{{ value }}')">
+                                    <i class="fas {{ icon }}"></i><span>{{ label }}</span>
+                                    <i class="fas fa-check theme-check invisible"></i>
+                                </button>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    {% block content %}{% endblock %}
+
+    <script src="{{ url_for('static', filename='vendor/bootstrap/5.3.0/bootstrap.bundle.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

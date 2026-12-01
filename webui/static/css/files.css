@@ -1,0 +1,43 @@
+/* Server files page: collapsible artifact folders (collapsed by default). */
+
+.artifact-folders {
+    max-height: 520px;
+    overflow-y: auto;
+    padding-right: 0.15rem;
+}
+
+.artifact-folder {
+    border: 1px solid var(--owb-border);
+    border-radius: 0.6rem;
+    background: var(--owb-surface);
+    margin-bottom: 0.5rem;
+    overflow: hidden;
+}
+
+.artifact-folder > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.55rem 0.75rem;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+.artifact-folder > summary::-webkit-details-marker { display: none; }
+.artifact-folder > summary:hover { background: var(--owb-surface-alt); }
+.artifact-folder[open] > summary {
+    background: var(--owb-surface-alt);
+    border-bottom: 1px solid var(--owb-border);
+}
+
+.artifact-chevron {
+    font-size: 0.8rem;
+    color: var(--owb-muted);
+    transition: transform 0.15s ease;
+}
+.artifact-folder[open] .artifact-chevron { transform: rotate(90deg); }
+
+.artifact-folder-name { font-size: 0.9rem; }
+
+.artifact-folder .table-responsive { max-height: 320px; }
+.artifact-folder .table { margin-bottom: 0; }
