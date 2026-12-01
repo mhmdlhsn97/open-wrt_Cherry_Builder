@@ -76,6 +76,34 @@ PYTHONPATH=. venv/bin/python tests/test_kconfig_engine.py
 PYTHONPATH=. venv/bin/python tests/test_kconfig_api.py
 ```
 
+## Screenshots
+
+`tools/screenshots.py` captures every page in each theme by driving the system Chromium
+with Playwright. The images are committed under `docs/screenshots/` (with an `index.md`).
+
+One-time setup (development only):
+
+```bash
+sudo apt-get install -y chromium
+python3 -m venv ~/.cache/owb-shots
+~/.cache/owb-shots/bin/pip install playwright
+```
+
+Capture or refresh the images:
+
+```bash
+# spawn the app, all pages, all themes, desktop + phone
+~/.cache/owb-shots/bin/python tools/screenshots.py --full-page --mobile
+
+# attach to a running server and refresh a subset
+~/.cache/owb-shots/bin/python tools/screenshots.py --url http://127.0.0.1:5000 \
+    --themes dark,midnight --pages files,kconfig-editor
+```
+
+The script starts the app with the project `venv/bin/python`, seeds the build draft from
+`repos_final/.builder_state/*.json`, applies the theme through `localStorage`, waits for the
+Kconfig tree to finish parsing, and regenerates `docs/screenshots/index.md`.
+
 ## Accessing the web UI over the LAN
 
 The server binds to `0.0.0.0` by default, so any machine on the same network can reach it at
@@ -124,6 +152,7 @@ shared network: it exposes an interactive debugger.
 | `kconfig.py` | Simplified Kconfig parser (fallback used by the CLI menuconfig) |
 | `kconfig_engine.py` | KconfigLib-backed engine used by the web editor (real Kconfig semantics) |
 | `third_party/kconfiglib/` | Vendored Kconfiglib 14.1.0 (ISC) + compatibility notes |
+| `tools/screenshots.py` | Dev tool: Playwright screenshots of every page/theme into `docs/screenshots/` |
 | `cli_menuconfig.py` | Curses-based terminal UI for Kconfig menuconfig (`python app.py menuconfig <path>`) |
 | `webui/templates/` | Jinja HTML page templates |
 | `webui/static/css/` | Page-specific stylesheets |

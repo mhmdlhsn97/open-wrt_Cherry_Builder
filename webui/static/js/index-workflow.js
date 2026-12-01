@@ -157,7 +157,7 @@ function updateWorkflowUi() {
     } else if (sel.target && sel.subtarget) {
         setStepState('configure', 'done', `${sel.target}/${sel.subtarget}`);
     } else if (rf.has_config) {
-        setStepState('configure', 'warn', 'Using .config');
+        setStepState('configure', 'warn', '.config available');
     } else {
         setStepState('configure', 'warn', 'Select a target');
     }
@@ -294,7 +294,7 @@ function renderStatusFromState() {
     }
 
     const feeds = wfEl('feedsStatus');
-    if (feeds && !feeds.textContent.trim() && !workflowBusy.feeds) {
+    if (feeds && !workflowBusy.feeds) {
         if (rf && rf.feeds_updated && rf.feeds_installed) {
             feeds.innerHTML = '<span class="text-success"><i class="fas fa-check-circle me-1"></i>Feeds downloaded and installed.</span>';
         } else if (rf && rf.feeds_updated) {

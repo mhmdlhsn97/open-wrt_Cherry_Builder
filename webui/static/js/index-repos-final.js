@@ -269,7 +269,10 @@
                     const rf = (typeof workflowState !== 'undefined' && workflowState)
                         ? workflowState.repos_final : null;
                     const hasConfig = !!(rf && rf.has_config);
-                    const configPath = rf && rf.path ? `${rf.path}/.config` : '.config';
+                    const treeName = rf && rf.path
+                        ? rf.path.replace(/[\\\\/]+$/, '').split(/[\\\\/]/).pop()
+                        : '<hash>';
+                    const configPath = `repos_final/${treeName}/.config`;
                     status.className = 'alert py-2 small ' + (hasConfig ? 'alert-info' : 'alert-warning');
                     status.innerHTML = hasConfig
                         ? `<i class="fas fa-circle-check me-1"></i>Using <code>${escapeHtml(configPath)}</code>. `
