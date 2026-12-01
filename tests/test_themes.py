@@ -45,7 +45,25 @@ class ThemeTests(unittest.TestCase):
         self.assertIn("text-bg-${color}", script)
         self.assertNotIn("text-white me-1", script)
 
-    def test_pages_render_the_picker_and_default_theme(self):
+    def test_cherry_pick_browser_uses_themed_panel(self):
+        response = self.client.get("/")
+        try:
+            html = response.get_data(as_text=True)
+        finally:
+            response.close()
+        self.assertIn("ref-panel", html)
+        # No hard-coded light panels (text-bg-light badges are fine).
+        self.assertNotRegex(html, r'class="[^"]*(?<!text-)bg-light[^"]*"')
+
+    def test_cherry_pick_rows_put_the_button_next_to_the_text(self):
+        script = (BASE / "js" / "index-repos-final.js").read_text()
+        self.assertIn("data-commit-sha", script)
+        self.assertIn("refreshCommitAddButtons", script)
+        self.assertIn("min-w-0", script)
+        row = script.split("list-group-item d-flex align-items-center gap-2", 1)[1]
+        self.assertLess(row.index("${button}"), row.index("${escapeHtml(c.short_sha)}"))
+
+
         for page in ("/", "/menuconfig", "/menuconfig/editor", "/db", "/files"):
             with self.subTest(page=page):
                 response = self.client.get(page)

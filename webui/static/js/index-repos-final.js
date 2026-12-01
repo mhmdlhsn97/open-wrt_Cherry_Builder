@@ -36,6 +36,22 @@
                 }
                 statusEl.innerHTML = `<span class="text-success"><i class="fas fa-check-circle me-1"></i>Source prepared</span> <code>${escapeHtml(result.repos_final_path)}</code>` +
                     (result.skipped ? ' <span class="text-muted">(already prepared — reused)</span>' : '');
+
+                const cpSummary = result.cherry_picks || {};
+                const conflictEntries = Object.entries(cpSummary.conflicts || {});
+                const skippedCommits = cpSummary.skipped || [];
+                if (conflictEntries.length) {
+                    const items = conflictEntries
+                        .map(([sha, files]) => `<li><code>${escapeHtml(sha.slice(0, 12))}</code>: ${escapeHtml((files || []).join(', '))}</li>`)
+                        .join('');
+                    statusEl.innerHTML += `<div class="small text-warning mt-1"><i class="fas fa-triangle-exclamation me-1"></i>` +
+                        `${conflictEntries.length} commit(s) had conflicts and were auto-resolved with <code>-X theirs</code>:` +
+                        `<ul class="mb-0">${items}</ul></div>`;
+                    appendOutput(`Cherry-pick conflicts (auto-resolved, theirs wins): ${conflictEntries.map(([sha]) => sha.slice(0, 12)).join(', ')}`);
+                }
+                if (skippedCommits.length) {
+                    appendOutput(`${skippedCommits.length} cherry-pick commit(s) skipped as already applied: ${skippedCommits.map(s => s.slice(0, 12)).join(', ')}`);
+                }
                 saveBuildWorkflowStatus('repos_final', {
                     path: result.repos_final_path,
                     completed_at: new Date().toISOString(),
@@ -160,18 +176,25 @@
                     return;
                 }
                 title.textContent = `Recent commits on ${branch} (${commits.length})`;
-                list.innerHTML = commits.map(c => `
-                    <div class="list-group-item d-flex justify-content-between align-items-center py-1 px-2 bg-transparent">
-                        <div class="text-truncate me-2">
-                            <code class="text-primary me-1">${escapeHtml(c.short_sha)}</code>
-                            <span class="text-muted me-1">${escapeHtml(c.date)}</span>
-                            <span>${escapeHtml(c.subject)}</span>
+                list.innerHTML = commits.map(c => {
+                    const added = cherryPickCommits.includes(c.sha);
+                    const button = added
+                        ? `<button type="button" class="btn btn-sm btn-outline-success py-0 px-2 flex-shrink-0"`
+                            + ` data-commit-sha="${escapeAttr(c.sha)}" disabled title="Already added">`
+                            + `<i class="fas fa-check"></i></button>`
+                        : `<button type="button" class="btn btn-sm btn-outline-success py-0 px-2 flex-shrink-0"`
+                            + ` data-commit-sha="${escapeAttr(c.sha)}" title="Add this commit"`
+                            + ` onclick="addCherryPickSha('${escapeAttr(c.sha)}')"><i class="fas fa-plus"></i></button>`;
+                    return `
+                    <div class="list-group-item d-flex align-items-center gap-2 py-1 px-2 bg-transparent">
+                        ${button}
+                        <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                            <code class="text-primary flex-shrink-0">${escapeHtml(c.short_sha)}</code>
+                            <span class="text-muted flex-shrink-0">${escapeHtml(c.date)}</span>
+                            <span class="text-truncate min-w-0" title="${escapeAttr(c.subject)}">${escapeHtml(c.subject)}</span>
                         </div>
-                        <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 flex-shrink-0" onclick="addCherryPickSha('${escapeAttr(c.sha)}')">
-                            <i class="fas fa-plus"></i>
-                        </button>
-                    </div>
-                `).join('');
+                    </div>`;
+                }).join('');
                 if (!silent) {
                     browser.classList.remove('d-none');
                 }
@@ -469,12 +492,23 @@
             if (!value || cherryPickCommits.includes(value)) return;
             cherryPickCommits.push(value);
             updateCherryPickList();
+            refreshCommitAddButtons();
             saveBuildDraft();
             fetch('/api/cherry_picks', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({sha: value})
             }).catch(err => console.error('Failed to save cherry-pick', err));
+        }
+
+        function refreshCommitAddButtons() {
+            document.querySelectorAll('#cpCommitBrowserList [data-commit-sha]').forEach((button) => {
+                const sha = button.getAttribute('data-commit-sha');
+                const added = cherryPickCommits.includes(sha);
+                button.disabled = added;
+                button.title = added ? 'Already added' : 'Add this commit';
+                button.innerHTML = `<i class="fas fa-${added ? 'check' : 'plus'}"></i>`;
+            });
         }
 
         function addCherryPick() {
@@ -497,6 +531,7 @@
             const sha = cherryPickCommits[index];
             cherryPickCommits.splice(index, 1);
             updateCherryPickList();
+            refreshCommitAddButtons();
             saveBuildDraft();
             fetch(`/api/cherry_picks/${encodeURIComponent(sha)}`, { method: 'DELETE' })
                 .catch(err => console.error('Failed to delete cherry-pick', err));

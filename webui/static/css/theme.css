@@ -118,6 +118,16 @@ hr { border-color: var(--owb-border); opacity: 1; }
     --owb-navbar-link: #b9c8e8;
 }
 
+/* Themed panel for inline panels such as the cherry-pick commit browser. */
+.ref-panel {
+    background: var(--owb-surface-alt);
+    border-color: var(--owb-border) !important;
+    color: var(--owb-ink);
+}
+
+/* Bootstrap has no min-width:0 utility; needed for flex truncation. */
+.min-w-0 { min-width: 0; }
+
 /* ---------- Theme picker ---------- */
 .theme-menu .dropdown-item {
     display: flex;

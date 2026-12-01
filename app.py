@@ -1083,7 +1083,7 @@ def repos_final_metadata_path(repos_final_path):
     return REPOS_FINAL_DIR / ".builder_state" / f"{repo_hash}.json"
 
 
-def save_repos_final_metadata(config, repos_final_path):
+def save_repos_final_metadata(config, repos_final_path, cherry_pick_summary=None):
     metadata_path = repos_final_metadata_path(repos_final_path)
     metadata_path.parent.mkdir(parents=True, exist_ok=True)
     head = subprocess.run(
@@ -1093,14 +1093,26 @@ def save_repos_final_metadata(config, repos_final_path):
         timeout=10,
         check=True,
     ).stdout.strip()
-    temporary_path = metadata_path.with_suffix('.tmp')
-    temporary_path.write_text(json.dumps({
+    payload = {
         'version': 1,
         'source': repos_final_source_signature(config),
         'head': head,
         'prepared_at': datetime.now().isoformat(),
-    }))
+    }
+    if cherry_pick_summary:
+        payload['cherry_picks'] = cherry_pick_summary
+    temporary_path = metadata_path.with_suffix('.tmp')
+    temporary_path.write_text(json.dumps(payload))
     temporary_path.replace(metadata_path)
+
+
+def read_repos_final_metadata(repos_final_path):
+    """Return the metadata dict for a prepared tree (empty when unavailable)."""
+    try:
+        data = json.loads(repos_final_metadata_path(repos_final_path).read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def get_prepared_repos_final(config):
@@ -1143,6 +1155,135 @@ def get_prepared_repos_final(config):
     return repos_final_path
 
 
+_CHERRY_PICK_PRESERVE_ITEMS = (
+    '.config',
+    '.config.old',
+    'feeds',
+    'package/feeds',
+    'tmp',
+)
+
+
+def _remove_path(path):
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _preserve_tree_state(repos_final_path):
+    """Move .config/feeds/tmp aside so a repos_final refresh keeps them."""
+    tree = Path(repos_final_path)
+    preserve_dir = tree.parent / f".preserve_{tree.name}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    moved = []
+    for relative in _CHERRY_PICK_PRESERVE_ITEMS:
+        source = tree / relative
+        if not (source.exists() or source.is_symlink()):
+            continue
+        target = preserve_dir / relative.replace('/', '__')
+        try:
+            preserve_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            moved.append(relative)
+        except OSError:
+            continue
+    if not moved:
+        shutil.rmtree(preserve_dir, ignore_errors=True)
+        return None
+    return {'dir': preserve_dir, 'moved': moved}
+
+
+def _restore_tree_state(repos_final_path, state, session):
+    """Put the preserved .config/feeds/tmp back into the refreshed tree."""
+    if not state:
+        return
+    tree = Path(repos_final_path)
+    for relative in state['moved']:
+        source = Path(state['dir']) / relative.replace('/', '__')
+        target = tree / relative
+        if not (source.exists() or source.is_symlink()):
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _remove_path(target)
+            shutil.move(str(source), str(target))
+            session.add_output(f"Restored {relative} from the previous repos_final.")
+        except OSError as exc:
+            session.add_output(f"WARNING: could not restore {relative}: {exc}")
+    shutil.rmtree(state['dir'], ignore_errors=True)
+
+
+def _git_capture(cwd, *args):
+    try:
+        proc = subprocess.run(
+            ['git', *args], cwd=str(cwd), capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return proc.stdout.strip()
+
+
+def _apply_cherry_picks(session, repos_final_path, commits):
+    """Apply commits in order, logging conflicts and skipping already-applied ones.
+
+    A plain cherry-pick is attempted first so conflicts can be reported; when a
+    commit conflicts it is replayed with ``-X theirs`` (the previous behaviour).
+    Commits that produce no changes are skipped instead of failing the build.
+    """
+    summary = {'applied': [], 'conflicts': {}, 'skipped': [], 'failed': None}
+    tree = Path(repos_final_path)
+    for commit in commits:
+        if session.status == 'stopped':
+            summary['failed'] = commit
+            return summary
+        short = commit[:12]
+        exists = subprocess.run(
+            ['git', 'cat-file', '-e', commit], cwd=str(tree), capture_output=True
+        ).returncode == 0
+        if not exists:
+            session.add_output(f"ERROR: cherry-pick commit {short} was not found in the cherry-pick repository.")
+            summary['failed'] = commit
+            return summary
+
+        session.add_output(f"Cherry-picking {commit} into repos_final ...")
+        if run_command(session, f"git cherry-pick {shlex.quote(commit)}", cwd=tree) == 0:
+            summary['applied'].append(commit)
+            continue
+
+        unmerged = [
+            line for line in
+            _git_capture(tree, 'diff', '--name-only', '--diff-filter=U').splitlines()
+            if line.strip()
+        ]
+        if unmerged:
+            summary['conflicts'][commit] = unmerged
+            session.add_output(f"CONFLICT in {short} ({len(unmerged)} file(s)); auto-resolving with -X theirs:")
+            for name in unmerged[:12]:
+                session.add_output(f"  conflict: {name}")
+            if len(unmerged) > 12:
+                session.add_output(f"  ... {len(unmerged) - 12} more")
+            run_command(session, "git cherry-pick --abort 2>/dev/null || true", cwd=tree)
+            if run_command(session, f"git cherry-pick -X theirs {shlex.quote(commit)}", cwd=tree) == 0:
+                summary['applied'].append(commit)
+                session.add_output(
+                    f"Cherry-pick {short} applied; conflicts resolved in favour of the picked commit."
+                )
+                continue
+            session.add_output(f"ERROR: cherry-pick {short} still failed after conflict resolution; aborting.")
+            run_command(session, "git cherry-pick --abort 2>/dev/null || true", cwd=tree)
+            summary['failed'] = commit
+            return summary
+
+        session.add_output(f"Cherry-pick {short} produced no changes (already applied); skipping.")
+        summary['skipped'].append(commit)
+        if run_command(session, "git cherry-pick --skip", cwd=tree) != 0:
+            run_command(session, "git cherry-pick --abort 2>/dev/null || true", cwd=tree)
+    return summary
+
+
 def prepare_repos_final(session, config):
     """
     Step between git sync and feeds update:
@@ -1159,6 +1300,7 @@ def prepare_repos_final(session, config):
     repo_hash = hashlib.md5(f"{repo_url}_{branch}".encode()).hexdigest()[:8]
     repos_final_path = REPOS_FINAL_DIR / f"openwrt_{repo_hash}"
 
+    preserve_state = None
     if fresh_build and repos_final_path.exists():
         session.add_output(f"Fresh repos_final requested - removing {repos_final_path.name}...")
         shutil.rmtree(repos_final_path, ignore_errors=True)
@@ -1179,6 +1321,12 @@ def prepare_repos_final(session, config):
     else:
         # Refresh: pull latest into repos_final from the cache
         session.add_output(f"Refreshing repos_final/{repos_final_path.name} from repos/{cache_dir.name} ...")
+        preserve_state = _preserve_tree_state(repos_final_path)
+        if preserve_state:
+            session.add_output(
+                "Preserving from the previous repos_final: "
+                + ", ".join(preserve_state['moved'])
+            )
         shutil.rmtree(repos_final_path, ignore_errors=True)
         repos_final_path.mkdir(parents=True, exist_ok=True)
         cache_src_q = shlex.quote(f"{cache_dir}/.")
@@ -1202,7 +1350,12 @@ def prepare_repos_final(session, config):
         session.add_output(f"ERROR: Failed to check out main repository branch '{branch}'.")
         return None
 
+    if preserve_state:
+        _restore_tree_state(repos_final_path, preserve_state, session)
+        preserve_state = None
+
     # Apply cherry-picks into repos_final workspace if configured
+    cherry_pick_summary = None
     use_cherry_picks = config.get('use_cherry_picks', True) is not False
     cherry_pick_remote = validate_repo_url(config.get('cherry_pick_remote', '')) if use_cherry_picks else ''
     cherry_pick_branch = (config.get('cherry_pick_branch') or '').strip() if use_cherry_picks else ''
@@ -1234,20 +1387,22 @@ def prepare_repos_final(session, config):
         if ret != 0:
             return None
 
-        for commit_clean in cherry_pick_commits:
-            if session.status == "stopped":
-                return None
-            session.add_output(f"Cherry-picking {commit_clean} into repos_final ...")
-            ret_cp = run_command(session, f"git cherry-pick -X theirs {shlex.quote(commit_clean)}", cwd=repos_final_path)
-            if ret_cp != 0:
-                session.add_output(f"Cherry-pick failed for {commit_clean}, aborting ...")
-                run_command(session, "git cherry-pick --abort 2>/dev/null || true", cwd=repos_final_path)
-                return None
+        cherry_pick_summary = _apply_cherry_picks(session, repos_final_path, cherry_pick_commits)
+        if cherry_pick_summary['failed']:
+            session.add_output("ERROR: a cherry-pick failed; repos_final preparation aborted.")
+            return None
+        session.add_output(
+            "Cherry-picks: {applied} applied, {conflicts} with conflicts, {skipped} skipped.".format(
+                applied=len(cherry_pick_summary['applied']),
+                conflicts=len(cherry_pick_summary['conflicts']),
+                skipped=len(cherry_pick_summary['skipped']),
+            )
+        )
 
     if not copy_firmware_blobs(session, config, repos_final_path):
         session.add_output("ERROR: aborting source preparation because the firmware overlay is incomplete.")
         return None
-    save_repos_final_metadata(config, repos_final_path)
+    save_repos_final_metadata(config, repos_final_path, cherry_pick_summary)
 
     session.add_output(f"repos_final ready: {repos_final_path}")
     return repos_final_path
@@ -3973,14 +4128,12 @@ def workflow_state():
         feeds_updated = False
         feeds_installed = False
         target_count = 0
+        cherry_picks = {}
         if exists:
-            try:
-                metadata = json.loads(repos_final_metadata_path(repos_final_path).read_text())
-                if isinstance(metadata, dict):
-                    prepared_at = metadata.get('prepared_at')
-                    head = metadata.get('head')
-            except (OSError, json.JSONDecodeError):
-                pass
+            metadata = read_repos_final_metadata(repos_final_path)
+            prepared_at = metadata.get('prepared_at')
+            head = metadata.get('head')
+            cherry_picks = metadata.get('cherry_picks') or {}
             has_config = (repos_final_path / '.config').is_file()
             feeds_dir = repos_final_path / 'feeds'
             feeds_updated = feeds_dir.is_dir() and any(feeds_dir.iterdir())
@@ -4009,6 +4162,7 @@ def workflow_state():
                 'feeds_updated': feeds_updated,
                 'feeds_installed': feeds_installed,
                 'target_count': target_count,
+                'cherry_picks': cherry_picks,
             },
             'build_workspace': {
                 'path': str(build_path),
@@ -4099,6 +4253,7 @@ def repos_final_build():
                         'status': 'ok',
                         'repos_final_path': str(prepared),
                         'skipped': True,
+                        'cherry_picks': read_repos_final_metadata(prepared).get('cherry_picks') or {},
                         'output': temp_session.output,
                     })
             result = prepare_repos_final(temp_session, config)
@@ -4111,6 +4266,7 @@ def repos_final_build():
         return jsonify({
             'status': 'ok',
             'repos_final_path': str(result),
+            'cherry_picks': read_repos_final_metadata(result).get('cherry_picks') or {},
             'output': temp_session.output,
         })
     except Exception as e:
