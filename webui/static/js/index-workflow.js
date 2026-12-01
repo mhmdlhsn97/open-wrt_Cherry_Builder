@@ -152,6 +152,8 @@ function updateWorkflowUi() {
     // Step 5: configure
     if (!rf || !rf.exists) {
         setStepState('configure', 'idle', 'Waiting for source');
+    } else if (wfEl('use_menuconfig_config')?.checked && rf.has_config) {
+        setStepState('configure', 'done', 'Using .config');
     } else if (sel.target && sel.subtarget) {
         setStepState('configure', 'done', `${sel.target}/${sel.subtarget}`);
     } else if (rf.has_config) {
@@ -210,6 +212,12 @@ function computeStartState() {
     if (!sel.branch) return { ok: false, why: 'Choose a branch in step 1.' };
     const configPath = wfValue('config_file') || (typeof uploadedConfigPath === 'string' && uploadedConfigPath) || '';
     const hasConfig = !!workflowState?.repos_final?.has_config;
+    if (wfEl('use_menuconfig_config')?.checked) {
+        if (!hasConfig) {
+            return { ok: false, why: '“Use .config from menuconfig” is enabled, but the prepared source has no .config — run menuconfig first.' };
+        }
+        return { ok: true, why: '' };
+    }
     if (!sel.target && !configPath && !hasConfig) {
         return { ok: false, why: 'Select a target in step 5, or provide a .config file.' };
     }

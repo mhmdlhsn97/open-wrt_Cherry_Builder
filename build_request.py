@@ -22,6 +22,7 @@ class BuildRequest:
     fresh_build: bool = False
     debug_l1: bool = False
     debug_l2: bool = False
+    use_menuconfig_config: bool = False
     config_file: str = ""
     uploaded_config_path: str = ""
     extra: dict = field(default_factory=dict)
@@ -64,6 +65,7 @@ class BuildRequest:
             fresh_build=bool(payload.get("fresh_build", False)),
             debug_l1=bool(payload.get("debug_l1", False)),
             debug_l2=bool(payload.get("debug_l2", False)),
+            use_menuconfig_config=bool(payload.get("use_menuconfig_config", False)),
             config_file=cls._clean_text(payload.get("config_file"), ""),
             uploaded_config_path=cls._clean_text(payload.get("uploaded_config_path"), ""),
         )
@@ -86,6 +88,7 @@ class BuildRequest:
             "fresh_build": self.fresh_build,
             "debug_l1": self.debug_l1,
             "debug_l2": self.debug_l2,
+            "use_menuconfig_config": self.use_menuconfig_config,
             "config_file": self.config_file,
             "uploaded_config_path": self.uploaded_config_path,
         }

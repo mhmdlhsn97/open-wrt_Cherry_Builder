@@ -257,6 +257,34 @@
             if (typeof updateWorkflowUi === 'function') updateWorkflowUi();
         }
 
+        function updateMenuconfigMode(persist) {
+            const toggle = document.getElementById('use_menuconfig_config');
+            const fields = document.getElementById('manualConfigureFields');
+            const status = document.getElementById('menuconfigConfigStatus');
+            const enabled = !!(toggle && toggle.checked);
+            if (fields) fields.classList.toggle('d-none', enabled);
+            if (status) {
+                status.classList.toggle('d-none', !enabled);
+                if (enabled) {
+                    const rf = (typeof workflowState !== 'undefined' && workflowState)
+                        ? workflowState.repos_final : null;
+                    const hasConfig = !!(rf && rf.has_config);
+                    const configPath = rf && rf.path ? `${rf.path}/.config` : '.config';
+                    status.className = 'alert py-2 small ' + (hasConfig ? 'alert-info' : 'alert-warning');
+                    status.innerHTML = hasConfig
+                        ? `<i class="fas fa-circle-check me-1"></i>Using <code>${escapeHtml(configPath)}</code>. `
+                            + 'Changing the cherry-picks or the branch recreates the tree and discards this file. '
+                            + '<a class="alert-link" href="/menuconfig/editor">Open web editor</a> · '
+                            + '<a class="alert-link" href="/menuconfig">Terminal</a>'
+                        : '<i class="fas fa-triangle-exclamation me-1"></i>No <code>.config</code> found in the prepared source yet. '
+                            + 'Open the <a class="alert-link" href="/menuconfig/editor">web editor</a> or the '
+                            + '<a class="alert-link" href="/menuconfig">menuconfig terminal</a> first.';
+                }
+            }
+            if (persist && typeof saveBuildDraft === 'function') saveBuildDraft();
+            if (typeof updateStartAvailability === 'function') updateStartAvailability();
+        }
+
         function getBuildDraftValues() {
             return {
                 repo_url: getInputValue('repo_url', 'https://github.com/openwrt/openwrt.git'),
@@ -273,6 +301,7 @@
                 config_file: getInputValue('config_file'),
                 uploaded_config_path: uploadedConfigPath || '',
                 packages: getPackages(),
+                use_menuconfig_config: document.getElementById('use_menuconfig_config')?.checked || false,
                 firmware_blobs: getSelectedFirmwareBlobs(),
                 fresh_build: document.getElementById('fresh_build').checked,
                 debug_l1: document.getElementById('debug_l1').checked,
@@ -365,18 +394,20 @@
                 return;
             }
 
+            const useMenuconfigConfig = document.getElementById('use_menuconfig_config')?.checked || false;
             const config = {
                 repo_url: getInputValue('repo_url', 'https://github.com/openwrt/openwrt.git'),
                 branch: getInputValue('branch', 'main'),
                 use_cherry_picks: document.getElementById('useCherryPicks').checked,
                 jobs: parseInt(getInputValue('jobs', '4')) || 4,
-                target: getInputValue('target'),
-                subtarget: getInputValue('subtarget'),
-                profile: getInputValue('profile'),
-                device: getInputValue('device'),
+                target: useMenuconfigConfig ? '' : getInputValue('target'),
+                subtarget: useMenuconfigConfig ? '' : getInputValue('subtarget'),
+                profile: useMenuconfigConfig ? '' : getInputValue('profile'),
+                device: useMenuconfigConfig ? '' : getInputValue('device'),
                 ...getEffectiveCherryPickSettings(getBuildDraftValues()),
-                config_file: uploadedConfigPath || getInputValue('config_file'),
-                packages: getPackages(),
+                use_menuconfig_config: useMenuconfigConfig,
+                config_file: useMenuconfigConfig ? '' : (uploadedConfigPath || getInputValue('config_file')),
+                packages: useMenuconfigConfig ? [] : getPackages(),
                 firmware_blobs: getSelectedFirmwareBlobs(),
                 fresh_build: document.getElementById('fresh_build')?.checked || false,
                 debug_l1: document.getElementById('debug_l1')?.checked || false,
@@ -676,6 +707,8 @@
             setChecked('fresh_build', config.fresh_build);
             setChecked('debug_l1', config.debug_l1);
             setChecked('debug_l2', config.debug_l2);
+            setChecked('use_menuconfig_config', config.use_menuconfig_config);
+            updateMenuconfigMode();
             uploadedConfigPath = config.uploaded_config_path || '';
             const uploadedEl = document.getElementById('uploadedConfig');
             if (uploadedEl) uploadedEl.textContent = uploadedConfigPath
@@ -787,6 +820,7 @@
 
             await refreshWorkflowState();
             await refreshTargets();
+            updateMenuconfigMode();
             if (draft) {
                 hasRestoredBuildDraft = true;
                 await applyConfigToForm(draft);

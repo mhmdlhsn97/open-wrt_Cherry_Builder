@@ -1889,8 +1889,27 @@ def configure_build(session, config):
     target = (config.get('target') or '').strip()
     subtarget = (config.get('subtarget') or '').strip()
     profile = (config.get('profile') or '').strip()
+    use_menuconfig_config = bool(config.get('use_menuconfig_config'))
     dot_config = session.build_path / ".config"
     had_config = dot_config.exists()
+
+    if use_menuconfig_config:
+        # The .config saved by menuconfig (web editor or terminal) wins; the
+        # form fields are ignored so nothing is injected on top of it.
+        if config_file:
+            session.add_output(f"Ignoring the custom config file ({config_file}) because menuconfig mode is enabled.")
+        config_file = ''
+        packages = []
+        target = ''
+        subtarget = ''
+        profile = ''
+        session.add_output("Using the .config saved by menuconfig; target/profile/packages fields are ignored.")
+        if not dot_config.is_file():
+            session.add_output(
+                "ERROR: 'Use .config from menuconfig' is enabled but the build workspace has no .config. "
+                "Run the web editor or the menuconfig terminal first."
+            )
+            return False
 
     # Combine target/subtarget into "arch/subtarget" format for _append_target_profile_config
     if target and subtarget and '/' not in target:
@@ -1951,7 +1970,7 @@ def configure_build(session, config):
     # previous completed build's package list lets us remove entries the user
     # has since deselected without touching unrelated menuconfig selections.
     stale_packages = set()
-    if not config_file:
+    if not config_file and not use_menuconfig_config:
         stale_packages = _previous_build_packages(config) - seen_packages
     if stale_packages:
         stale_lines = {f"CONFIG_PACKAGE_{pkg}=y" for pkg in stale_packages}

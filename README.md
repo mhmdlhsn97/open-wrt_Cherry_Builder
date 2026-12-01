@@ -6,7 +6,7 @@ A web interface for building custom OpenWrt firmware images.
 
 - **Repository management** — Clone and sync OpenWrt source repositories and branches locally.
 - **Guided workflow UI** — A six-step builder (Source → Customize → Prepare → Feeds → Configure → Build) with live step status, a selection summary, and server-side workflow detection, so you can leave and resume at any time.
-- **Cherry-pick builds** — Optionally apply commits from a second repository on top of the main source (enabled by default).
+- **Cherry-pick builds** — Apply commits from a second repository on top of the main source. Every commit is attempted normally first, so conflicts are **logged per file** before being replayed with `-X theirs`; commits that are already applied are skipped instead of aborting the build. `.config`, feeds and generated metadata survive a `repos_final` refresh (unless **fresh build** is ticked).
 - **Feeds update/install** — Run `./scripts/feeds update -a` and `./scripts/feeds install -a` on the prepared source, with live output in the browser.
 - **Target/package discovery** — Discover targets, subtargets, device profiles, and packages from the prepared `repos_final` source tree.
 - **Interactive menuconfig** — Two modes: a **KconfigLib-backed web editor** (`/menuconfig/editor`) with search, help and `.config` save, and a real PTY terminal running `make menuconfig`. Saved `.config` selections are reused by the build.
@@ -144,7 +144,7 @@ The builder is organised as six steps; each card shows a status badge that refle
 2. **Customize** *(optional)* — Enable cherry-picks, sync a second repository, pick its branch and select commits. Leave the switch off for a standard build.
 3. **Prepare source** — Merge the main source and cherry-picks into `repos_final/`. Target discovery, menuconfig and builds all use this tree. The button text changes with cherry-pick mode.
 4. **Feeds** — Run **Update & install feeds** so package definitions (LuCI, routing, …) become available. Live output is streamed into the card.
-5. **Configure** — Pick target/subtarget/profile and packages from the prepared tree, open the Kconfig **web editor** (`/menuconfig/editor`) or the interactive `make menuconfig` terminal, stage firmware blobs, or upload a custom `.config`.
+5. **Configure** — Pick target/subtarget/profile and packages from the prepared tree, open the Kconfig **web editor** (`/menuconfig/editor`) or the interactive `make menuconfig` terminal, stage firmware blobs, or upload a custom `.config`. A switch can instead make the build use the `.config` saved by menuconfig as-is (the pickers are then hidden and ignored).
 6. **Build** — Choose parallel jobs and debug verbosity, then **Start build**. The app copies the prepared source into a build workspace, configures it, runs `make -jN`, and collects the images. A download button appears when the build completes.
 
 Progress for the long-running prepare and feeds steps is streamed with Socket.IO, and the step badges are derived from real server state (`/api/workflow_state`), not only from the browser draft. Form values are still stored in session storage for the current tab.
@@ -177,6 +177,16 @@ The navbar picker offers **System**, **Light**, **Dark**, **Sepia** and **Midnig
 - **Security** — parsing executes `$(shell, ...)` commands contained in the Kconfig files, exactly like `make menuconfig`. Only prepare repositories you trust.
 
 The first request parses the whole tree (≈3–5 s for OpenWrt 25.12, 36k symbols); results are cached until `Config.in`, `tmp/.config-*` or `.config` change.
+
+### Using the saved `.config` for a build
+
+Step 5 has a switch **Use the `.config` saved by menuconfig**. When it is on:
+
+- the target/subtarget/profile/device, packages and custom-`.config` fields are hidden and ignored;
+- the build uses `<build>/.config` (always synced from `repos_final`) and still runs `make defconfig`, so OpenWrt normalises it and regenerates `tmp/.config-*`;
+- **Start build** requires a `.config` to exist; the step shows “Using .config”.
+
+Changing the cherry-picks or the branch recreates `repos_final`; its `.config`, installed feeds and generated metadata are preserved automatically (unless **fresh build** is ticked), then re-used for the next build.
 
 ### Terminal
 

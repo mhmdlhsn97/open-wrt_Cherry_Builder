@@ -312,6 +312,20 @@
                 <div class="card-body">
                     <div id="stepConfigureHint" class="alert alert-warning py-2 small d-none"></div>
 
+                    <div class="form-check form-switch mb-1">
+                        <input class="form-check-input" type="checkbox" role="switch" id="use_menuconfig_config"
+                               onchange="updateMenuconfigMode(true)">
+                        <label class="form-check-label fw-bold" for="use_menuconfig_config">
+                            Use the <code>.config</code> saved by menuconfig
+                        </label>
+                        <div class="form-text">
+                            Hides the fields below and lets the build use the saved <code>.config</code> as-is
+                            (OpenWrt still runs <code>make defconfig</code> to normalise it).
+                        </div>
+                    </div>
+                    <div id="menuconfigConfigStatus" class="alert alert-info py-2 small d-none"></div>
+
+                    <div id="manualConfigureFields">
                     <div class="row g-3">
                         <div class="col-lg-4">
                             <label class="form-label fw-bold" for="input_target">
@@ -388,6 +402,7 @@
                             <div id="uploadedConfig" class="form-text mt-1 text-success fw-semibold"></div>
                             <div class="form-text">Uploading replaces the target/package options above with the file contents.</div>
                         </div>
+                    </div>
                     </div>
 
                     <hr class="my-4">
